@@ -1,41 +1,316 @@
-require('dotenv').config();
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 const express = require('express');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const nodemailer = require('nodemailer');
-const path = require('path');
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'CHANGE_THIS_SECRET_BEFORE_DEPLOYMENT';
-app.use(express.json({limit:'1mb'}));
-app.use(express.static(path.join(__dirname,'public')));
 
-const userSchema = new mongoose.Schema({name:{type:String,required:true,trim:true,maxlength:80},email:{type:String,required:true,unique:true,lowercase:true,trim:true},passwordHash:{type:String,required:true},theme:{type:String,enum:['light','dark'],default:'dark'},resetTokenHash:String,resetTokenExpires:Date},{timestamps:true});
-const listSchema = new mongoose.Schema({userId:{type:mongoose.Schema.Types.ObjectId,required:true,index:true},name:{type:String,required:true,trim:true,maxlength:50},color:{type:String,default:'#8065f6'}},{timestamps:true});
-const taskSchema = new mongoose.Schema({userId:{type:mongoose.Schema.Types.ObjectId,required:true,index:true},listId:{type:mongoose.Schema.Types.ObjectId,ref:'List',required:true},title:{type:String,required:true,trim:true,maxlength:200},notes:{type:String,default:'',maxlength:2000},dueAt:{type:Date,default:null},priority:{type:String,enum:['low','medium','high','urgent'],default:'medium'},completed:{type:Boolean,default:false},notifiedAt:{type:Date,default:null}},{timestamps:true});
-const User=mongoose.model('User',userSchema), List=mongoose.model('List',listSchema), Task=mongoose.model('Task',taskSchema);
-function auth(req,res,next){const h=req.headers.authorization||'';try{req.user=jwt.verify(h.startsWith('Bearer ')?h.slice(7):'',JWT_SECRET);next()}catch{return res.status(401).json({error:'Please log in again.'})}}
-const asyncRoute=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
-app.post('/api/auth/signup',asyncRoute(async(req,res)=>{const {name,email,password}=req.body;if(!name||!email||!/^\S+@\S+\.\S+$/.test(email)||!password||password.length<8)return res.status(400).json({error:'Enter your name, a valid email and a password of at least 8 characters.'});if(await User.findOne({email}))return res.status(409).json({error:'An account with this email already exists.'});const user=await User.create({name,email,passwordHash:await bcrypt.hash(password,12)});await List.insertMany(['Personal','Chores','College'].map(n=>({userId:user._id,name:n})));const token=jwt.sign({id:user._id.toString()},JWT_SECRET,{expiresIn:'7d'});res.status(201).json({token,user:{name:user.name,email:user.email,theme:user.theme}})}));
-app.post('/api/auth/login',asyncRoute(async(req,res)=>{const user=await User.findOne({email:String(req.body.email||'').toLowerCase()});if(!user||!await bcrypt.compare(req.body.password||'',user.passwordHash))return res.status(401).json({error:'Incorrect email or password.'});const token=jwt.sign({id:user._id.toString()},JWT_SECRET,{expiresIn:'7d'});res.json({token,user:{name:user.name,email:user.email,theme:user.theme}})}));
-app.get('/api/auth/me',auth,asyncRoute(async(req,res)=>{const u=await User.findById(req.user.id).select('name email theme');if(!u)return res.status(404).json({error:'Account not found.'});res.json(u)}));
-app.post('/api/auth/forgot-password',asyncRoute(async(req,res)=>{const user=await User.findOne({email:String(req.body.email||'').toLowerCase()});if(!user)return res.json({message:'If that email exists, reset instructions can be sent.'});const token=crypto.randomBytes(24).toString('hex');user.resetTokenHash=crypto.createHash('sha256').update(token).digest('hex');user.resetTokenExpires=Date.now()+30*60*1000;await user.save();let response={message:'If that email exists, reset instructions can be sent.'};if(process.env.SMTP_HOST&&process.env.SMTP_USER&&process.env.SMTP_PASS){const transport=nodemailer.createTransport({host:process.env.SMTP_HOST,port:Number(process.env.SMTP_PORT||587),secure:process.env.SMTP_SECURE==='true',auth:{user:process.env.SMTP_USER,pass:process.env.SMTP_PASS}});const link=(process.env.APP_URL||'http://localhost:3000')+'/reset?email='+encodeURIComponent(user.email)+'&token='+token;await transport.sendMail({from:process.env.SMTP_FROM||process.env.SMTP_USER,to:user.email,subject:'Reset your Daylist password',text:`Use this link within 30 minutes to reset your password: ${link}`});}else if(process.env.NODE_ENV!=='production')response={...response,resetToken:token};res.json(response)}));
-app.post('/api/auth/reset-password',asyncRoute(async(req,res)=>{const {email,token,password}=req.body;if(!password||password.length<8)return res.status(400).json({error:'New password must be at least 8 characters.'});const hash=crypto.createHash('sha256').update(token||'').digest('hex');const user=await User.findOne({email:String(email||'').toLowerCase(),resetTokenHash:hash,resetTokenExpires:{$gt:new Date()}});if(!user)return res.status(400).json({error:'Reset token is invalid or expired.'});user.passwordHash=await bcrypt.hash(password,12);user.resetTokenHash=undefined;user.resetTokenExpires=undefined;await user.save();res.json({message:'Password updated. Please log in.'})}));
-app.delete('/api/account',auth,asyncRoute(async(req,res)=>{const {password}=req.body;const user=await User.findById(req.user.id);if(!user||!await bcrypt.compare(password||'',user.passwordHash))return res.status(401).json({error:'Password confirmation failed.'});await Promise.all([Task.deleteMany({userId:user._id}),List.deleteMany({userId:user._id}),User.deleteOne({_id:user._id})]);res.json({message:'Account and associated data deleted.'})}));
-app.get('/api/settings',auth,asyncRoute(async(req,res)=>{const u=await User.findById(req.user.id).select('theme');res.json({theme:u.theme})}));
-app.patch('/api/settings',auth,asyncRoute(async(req,res)=>{if(!['light','dark'].includes(req.body.theme))return res.status(400).json({error:'Invalid theme.'});const u=await User.findByIdAndUpdate(req.user.id,{theme:req.body.theme},{new:true}).select('theme');res.json({theme:u.theme})}));
-app.get('/api/lists',auth,asyncRoute(async(req,res)=>res.json(await List.find({userId:req.user.id}).sort({createdAt:1}))));
-app.post('/api/lists',auth,asyncRoute(async(req,res)=>{const name=String(req.body.name||'').trim();if(!name)return res.status(400).json({error:'List name is required.'});res.status(201).json(await List.create({userId:req.user.id,name,color:req.body.color||'#8065f6'}))}));
-app.patch('/api/lists/:id',auth,asyncRoute(async(req,res)=>{const list=await List.findOneAndUpdate({_id:req.params.id,userId:req.user.id},{name:String(req.body.name||'').trim()},{new:true,runValidators:true});if(!list)return res.status(404).json({error:'List not found.'});res.json(list)}));
-app.delete('/api/lists/:id',auth,asyncRoute(async(req,res)=>{const list=await List.findOne({_id:req.params.id,userId:req.user.id});if(!list)return res.status(404).json({error:'List not found.'});const count=await Task.countDocuments({listId:list._id,userId:req.user.id});if(count)return res.status(400).json({error:'Move or delete tasks in this list before deleting it.'});await list.deleteOne();res.json({message:'List deleted.'})}));
-app.get('/api/tasks',auth,asyncRoute(async(req,res)=>{const q={userId:req.user.id};if(req.query.listId)q.listId=req.query.listId;if(req.query.priority)q.priority=req.query.priority;if(req.query.status==='completed')q.completed=true;if(req.query.status==='pending')q.completed=false;if(req.query.search)q.title={$regex:String(req.query.search).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),$options:'i'};res.json(await Task.find(q).sort({dueAt:1,createdAt:-1}))}));
-app.post('/api/tasks',auth,asyncRoute(async(req,res)=>{const title=String(req.body.title||'').trim();if(!title)return res.status(400).json({error:'Task title is required.'});const list=await List.findOne({_id:req.body.listId,userId:req.user.id});if(!list)return res.status(400).json({error:'Choose a valid list.'});const task=await Task.create({userId:req.user.id,listId:list._id,title,notes:req.body.notes||'',dueAt:req.body.dueAt||null,priority:req.body.priority||'medium'});res.status(201).json(task)}));
-app.patch('/api/tasks/:id',auth,asyncRoute(async(req,res)=>{const allowed={};for(const k of ['title','notes','dueAt','priority','completed'])if(req.body[k]!==undefined)allowed[k]=req.body[k];if(req.body.listId){const list=await List.findOne({_id:req.body.listId,userId:req.user.id});if(!list)return res.status(400).json({error:'Invalid list.'});allowed.listId=list._id}const task=await Task.findOneAndUpdate({_id:req.params.id,userId:req.user.id},allowed,{new:true,runValidators:true});if(!task)return res.status(404).json({error:'Task not found.'});res.json(task)}));
-app.delete('/api/tasks/:id',auth,asyncRoute(async(req,res)=>{const t=await Task.findOneAndDelete({_id:req.params.id,userId:req.user.id});if(!t)return res.status(404).json({error:'Task not found.'});res.json({message:'Task deleted.'})}));
-app.get('/api/health',(req,res)=>res.json({ok:true,database:mongoose.connection.readyState===1?'connected':'disconnected'}));
-app.get('*',(req,res)=>res.sendFile(path.join(__dirname,'public','index.html')));
-app.use((err,req,res,next)=>{console.error(err);res.status(err.status||500).json({error:err.message||'Server error.'})});
-if(require.main===module){if(!process.env.MONGODB_URI){console.error('Missing MONGODB_URI. Configure MongoDB Atlas in .env');process.exit(1)}mongoose.connect(process.env.MONGODB_URI).then(()=>app.listen(PORT,'0.0.0.0',()=>console.log(`Daylist running on ${PORT}`))).catch(e=>{console.error('MongoDB connection failed:',e.message);process.exit(1)})}
-module.exports={app,User,List,Task};
+app.use(express.json({ limit: '1mb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+const userSchema = new mongoose.Schema({
+  name: { type: String, required: true, trim: true, maxlength: 80 },
+  email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+  passwordHash: { type: String, required: true },
+  theme: { type: String, enum: ['light', 'dark'], default: 'dark' },
+  resetTokenHash: String,
+  resetTokenExpires: Date
+}, { timestamps: true });
+
+const listSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
+  name: { type: String, required: true, trim: true, maxlength: 50 },
+  color: { type: String, default: '#8065f6' }
+}, { timestamps: true });
+
+const taskSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
+  listId: { type: mongoose.Schema.Types.ObjectId, ref: 'List', required: true },
+  title: { type: String, required: true, trim: true, maxlength: 200 },
+  notes: { type: String, default: '', maxlength: 2000 },
+  dueAt: { type: Date, default: null },
+  priority: { type: String, enum: ['low', 'medium', 'high', 'urgent'], default: 'medium' },
+  completed: { type: Boolean, default: false },
+  notifiedAt: { type: Date, default: null }
+}, { timestamps: true });
+
+const User = mongoose.model('User', userSchema);
+const List = mongoose.model('List', listSchema);
+const Task = mongoose.model('Task', taskSchema);
+
+function auth(req, res, next) {
+  const h = req.headers.authorization || '';
+  try {
+    req.user = jwt.verify(h.startsWith('Bearer ') ? h.slice(7) : '', JWT_SECRET);
+    next();
+  } catch {
+    return res.status(401).json({ error: 'Please log in again.' });
+  }
+}
+
+const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+function hasConfiguredSmtp() {
+  const host = (process.env.SMTP_HOST || '').trim();
+  const user = (process.env.SMTP_USER || '').trim();
+  const pass = (process.env.SMTP_PASS || '').trim();
+  if (!host || !user || !pass) return false;
+  if (host === 'smtp.example.com' || user === 'your-smtp-user' || pass === 'your-smtp-password') return false;
+  return true;
+}
+
+app.post('/api/auth/signup', asyncRoute(async (req, res) => {
+  const body = req.body || {};
+  const name = String(body.name || '').trim();
+  const email = String(body.email || '').trim().toLowerCase();
+  const password = String(body.password || '');
+  if (!name || !email || !/^\S+@\S+\.\S+$/.test(email) || password.length < 8) {
+    return res.status(400).json({ error: 'Enter your name, a valid email and a password of at least 8 characters.' });
+  }
+  if (await User.findOne({ email })) {
+    return res.status(409).json({ error: 'An account with this email already exists.' });
+  }
+  const user = await User.create({ name, email, passwordHash: await bcrypt.hash(password, 12) });
+  await List.insertMany(['Personal', 'Chores', 'College'].map(n => ({ userId: user._id, name: n })));
+  const token = jwt.sign({ id: user._id.toString() }, JWT_SECRET, { expiresIn: '7d' });
+  res.status(201).json({ token, user: { name: user.name, email: user.email, theme: user.theme } });
+}));
+
+app.post('/api/auth/login', asyncRoute(async (req, res) => {
+  const body = req.body || {};
+  const email = String(body.email || '').trim().toLowerCase();
+  const user = await User.findOne({ email });
+  if (!user || !(await bcrypt.compare(String(body.password || ''), user.passwordHash))) {
+    return res.status(401).json({ error: 'Incorrect email or password.' });
+  }
+  const token = jwt.sign({ id: user._id.toString() }, JWT_SECRET, { expiresIn: '7d' });
+  res.json({ token, user: { name: user.name, email: user.email, theme: user.theme } });
+}));
+
+app.get('/api/auth/me', auth, asyncRoute(async (req, res) => {
+  const u = await User.findById(req.user.id).select('name email theme');
+  if (!u) return res.status(404).json({ error: 'Account not found.' });
+  res.json(u);
+}));
+
+app.post('/api/auth/forgot-password', asyncRoute(async (req, res) => {
+  const email = String((req.body && req.body.email) || '').trim().toLowerCase();
+  if (!email) {
+    return res.status(400).json({ error: 'Enter your account email.' });
+  }
+  const user = await User.findOne({ email });
+  if (!user) {
+    return res.json({ message: 'If that email exists, reset instructions can be sent.' });
+  }
+
+  const token = crypto.randomBytes(24).toString('hex');
+  user.resetTokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  user.resetTokenExpires = new Date(Date.now() + 30 * 60 * 1000);
+  await user.save();
+
+  let response = { message: 'If that email exists, reset instructions can be sent.' };
+  if (hasConfiguredSmtp()) {
+    const transport = nodemailer.createTransport({
+      host: process.env.SMTP_HOST.trim(),
+      port: Number(process.env.SMTP_PORT || 587),
+      secure: process.env.SMTP_SECURE === 'true',
+      auth: { user: process.env.SMTP_USER.trim(), pass: process.env.SMTP_PASS }
+    });
+    const link = (process.env.APP_URL || 'http://localhost:3000') + '/reset?email=' + encodeURIComponent(user.email) + '&token=' + token;
+    try {
+      await transport.sendMail({
+        from: process.env.SMTP_FROM || process.env.SMTP_USER,
+        to: user.email,
+        subject: 'Reset your Daylist password',
+        text: `Use this link within 30 minutes to reset your password: ${link}`
+      });
+    } catch (err) {
+      console.error('Failed to send password reset email:', err.message);
+      return res.status(502).json({ error: 'Could not send reset email. Check your SMTP settings.' });
+    }
+  } else if (process.env.NODE_ENV !== 'production' || process.env.DAYLIST_DESKTOP === '1') {
+    response = { ...response, resetToken: token };
+  }
+  res.json(response);
+}));
+
+app.post('/api/auth/reset-password', asyncRoute(async (req, res) => {
+  const { email, token, password } = req.body || {};
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const rawToken = String(token || '').trim();
+  const newPassword = String(password || '');
+
+  if (!normalizedEmail) {
+    return res.status(400).json({ error: 'Account email is required.' });
+  }
+  if (!rawToken) {
+    return res.status(400).json({ error: 'Reset token is required.' });
+  }
+  if (newPassword.length < 8) {
+    return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+  }
+
+  const hash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  const user = await User.findOne({
+    email: normalizedEmail,
+    resetTokenHash: hash,
+    resetTokenExpires: { $gt: new Date() }
+  });
+  if (!user) {
+    return res.status(400).json({ error: 'Reset token is invalid or expired.' });
+  }
+
+  user.passwordHash = await bcrypt.hash(newPassword, 12);
+  user.resetTokenHash = undefined;
+  user.resetTokenExpires = undefined;
+  await user.save();
+  res.json({ message: 'Password updated. Please log in.' });
+}));
+
+app.delete('/api/account', auth, asyncRoute(async (req, res) => {
+  const { password } = req.body || {};
+  if (!password) {
+    return res.status(400).json({ error: 'Enter your password to confirm account deletion.' });
+  }
+  const user = await User.findById(req.user.id);
+  if (!user || !(await bcrypt.compare(String(password), user.passwordHash))) {
+    return res.status(401).json({ error: 'Password confirmation failed.' });
+  }
+  await Promise.all([
+    Task.deleteMany({ userId: user._id }),
+    List.deleteMany({ userId: user._id }),
+    User.deleteOne({ _id: user._id })
+  ]);
+  res.json({ message: 'Account and associated data deleted.' });
+}));
+
+app.get('/api/settings', auth, asyncRoute(async (req, res) => {
+  const u = await User.findById(req.user.id).select('theme');
+  if (!u) return res.status(404).json({ error: 'Account not found.' });
+  res.json({ theme: u.theme });
+}));
+
+app.patch('/api/settings', auth, asyncRoute(async (req, res) => {
+  if (!['light', 'dark'].includes(req.body && req.body.theme)) {
+    return res.status(400).json({ error: 'Invalid theme.' });
+  }
+  const u = await User.findByIdAndUpdate(req.user.id, { theme: req.body.theme }, { new: true }).select('theme');
+  if (!u) return res.status(404).json({ error: 'Account not found.' });
+  res.json({ theme: u.theme });
+}));
+
+app.get('/api/lists', auth, asyncRoute(async (req, res) => {
+  res.json(await List.find({ userId: req.user.id }).sort({ createdAt: 1 }));
+}));
+
+app.post('/api/lists', auth, asyncRoute(async (req, res) => {
+  const name = String((req.body && req.body.name) || '').trim();
+  if (!name) return res.status(400).json({ error: 'List name is required.' });
+  res.status(201).json(await List.create({ userId: req.user.id, name, color: (req.body && req.body.color) || '#8065f6' }));
+}));
+
+app.patch('/api/lists/:id', auth, asyncRoute(async (req, res) => {
+  const list = await List.findOneAndUpdate(
+    { _id: req.params.id, userId: req.user.id },
+    { name: String((req.body && req.body.name) || '').trim() },
+    { new: true, runValidators: true }
+  );
+  if (!list) return res.status(404).json({ error: 'List not found.' });
+  res.json(list);
+}));
+
+app.delete('/api/lists/:id', auth, asyncRoute(async (req, res) => {
+  const list = await List.findOne({ _id: req.params.id, userId: req.user.id });
+  if (!list) return res.status(404).json({ error: 'List not found.' });
+  const count = await Task.countDocuments({ listId: list._id, userId: req.user.id });
+  if (count) return res.status(400).json({ error: 'Move or delete tasks in this list before deleting it.' });
+  await list.deleteOne();
+  res.json({ message: 'List deleted.' });
+}));
+
+app.get('/api/tasks', auth, asyncRoute(async (req, res) => {
+  const q = { userId: req.user.id };
+  if (req.query.listId) q.listId = req.query.listId;
+  if (req.query.priority) q.priority = req.query.priority;
+  if (req.query.status === 'completed') q.completed = true;
+  if (req.query.status === 'pending') q.completed = false;
+  if (req.query.search) {
+    q.title = { $regex: String(req.query.search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+  }
+  res.json(await Task.find(q).sort({ dueAt: 1, createdAt: -1 }));
+}));
+
+app.post('/api/tasks', auth, asyncRoute(async (req, res) => {
+  const body = req.body || {};
+  const title = String(body.title || '').trim();
+  if (!title) return res.status(400).json({ error: 'Task title is required.' });
+  const list = await List.findOne({ _id: body.listId, userId: req.user.id });
+  if (!list) return res.status(400).json({ error: 'Choose a valid list.' });
+  const task = await Task.create({
+    userId: req.user.id,
+    listId: list._id,
+    title,
+    notes: body.notes || '',
+    dueAt: body.dueAt || null,
+    priority: body.priority || 'medium'
+  });
+  res.status(201).json(task);
+}));
+
+app.patch('/api/tasks/:id', auth, asyncRoute(async (req, res) => {
+  const body = req.body || {};
+  const allowed = {};
+  for (const k of ['title', 'notes', 'dueAt', 'priority', 'completed']) {
+    if (body[k] !== undefined) allowed[k] = body[k];
+  }
+  if (body.listId) {
+    const list = await List.findOne({ _id: body.listId, userId: req.user.id });
+    if (!list) return res.status(400).json({ error: 'Invalid list.' });
+    allowed.listId = list._id;
+  }
+  const task = await Task.findOneAndUpdate(
+    { _id: req.params.id, userId: req.user.id },
+    allowed,
+    { new: true, runValidators: true }
+  );
+  if (!task) return res.status(404).json({ error: 'Task not found.' });
+  res.json(task);
+}));
+
+app.delete('/api/tasks/:id', auth, asyncRoute(async (req, res) => {
+  const t = await Task.findOneAndDelete({ _id: req.params.id, userId: req.user.id });
+  if (!t) return res.status(404).json({ error: 'Task not found.' });
+  res.json({ message: 'Task deleted.' });
+}));
+
+app.get('/api/health', (req, res) => {
+  res.json({ ok: true, database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected' });
+});
+
+app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+
+app.use((err, req, res, next) => {
+  console.error(err);
+  res.status(err.status || 500).json({ error: err.message || 'Server error.' });
+});
+
+if (require.main === module) {
+  if (!process.env.MONGODB_URI) {
+    console.error('Missing MONGODB_URI. Configure MongoDB Atlas in .env');
+    process.exit(1);
+  }
+  mongoose.connect(process.env.MONGODB_URI)
+    .then(() => app.listen(PORT, '0.0.0.0', () => console.log(`Daylist running on ${PORT}`)))
+    .catch(e => {
+      console.error('MongoDB connection failed:', e.message);
+      process.exit(1);
+    });
+}
+
+module.exports = { app, User, List, Task, hasConfiguredSmtp };
