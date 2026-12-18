@@ -1,0 +1,11 @@
+{
+  "name": "daylist-desktop",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Daylist - multi-user task manager with MongoDB and Electron",
+  "main": "main.js",
+  "scripts": {"start":"node server.js", "desktop":"electron .", "dist":"electron-builder --win nsis"},
+  "dependencies": {"bcryptjs":"^2.4.3", "cors":"^2.8.5", "dotenv":"^16.4.7", "express":"^4.21.2", "jsonwebtoken":"^9.0.2", "mongoose":"^8.9.5", "nodemailer":"^6.9.16"},
+  "devDependencies": {"electron":"^35.0.0", "electron-builder":"^26.0.12"},
+  "build": {"appId":"com.samarth.daylist", "productName":"Daylist", "files":["main.js","server.js","package.json","public/**/*","assets/**/*"], "directories":{"output":"dist"}, "win":{"target":["nsis"],"icon":"assets/daylist.ico"}, "nsis":{"oneClick":false,"allowToChangeInstallationDirectory":true}}
+}
