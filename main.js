@@ -1,6 +1,8 @@
 const { app, BrowserWindow, dialog } = require('electron');
 const path = require('path');
 const http = require('http');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
+const mongoose = require('mongoose');
 
 let server;
 let mainWindow;
@@ -25,7 +27,14 @@ function waitForServer(port, attempts = 40) {
 async function createWindow() {
   const dataDir = path.join(app.getPath('userData'), 'data');
   process.env.TODO_DATA_DIR = dataDir;
-  server = require('./server');
+  process.env.DAYLIST_DESKTOP = '1';
+
+  const { app: expressApp } = require('./server');
+  if (!process.env.MONGODB_URI) {
+    throw new Error('Missing MONGODB_URI. Create a .env file in the project folder.');
+  }
+  await mongoose.connect(process.env.MONGODB_URI);
+  server = http.createServer(expressApp);
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -57,8 +66,11 @@ app.whenReady().then(createWindow).catch(error => {
   app.quit();
 });
 
-app.on('window-all-closed', () => {
+app.on('window-all-closed', async () => {
   if (server && server.listening) server.close();
+  if (mongoose.connection.readyState !== 0) {
+    await mongoose.connection.close().catch(() => {});
+  }
   if (process.platform !== 'darwin') app.quit();
 });
 
