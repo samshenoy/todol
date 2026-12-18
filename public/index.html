@@ -310,6 +310,42 @@
     </div>
   </div>
 
-  <div id="toast" class="toast"></div>
+  <div id="deleteTaskModal" class="modal hidden">
+    <div class="modal-card modal-card-sm">
+      <button class="close" data-close="deleteTaskModal">×</button>
+      <div class="confirm-head">
+        <div class="confirm-badge" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+            <path d="M10 11v6"></path>
+            <path d="M14 11v6"></path>
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+          </svg>
+        </div>
+        <div>
+          <h2>Delete task?</h2>
+          <p class="muted">You can undo right after deleting.</p>
+        </div>
+      </div>
+      <div class="task-preview">
+        <div id="deleteTaskPreviewTitle" class="task-preview-title"></div>
+        <div id="deleteTaskPreviewMeta" class="task-meta"></div>
+      </div>
+      <p id="deleteTaskMessage" class="message"></p>
+      <div class="modal-actions">
+        <button type="button" class="secondary" data-close="deleteTaskModal">Cancel</button>
+        <button type="button" class="danger-solid" id="confirmDeleteTaskBtn">Delete task</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite">
+    <span id="toastIcon" class="toast-icon">✓</span>
+    <span id="toastText" class="toast-text"></span>
+    <button type="button" id="toastAction" class="toast-action hidden"></button>
+    <button type="button" id="toastDismiss" class="toast-dismiss" aria-label="Dismiss notification">×</button>
+    <span id="toastProgress" class="toast-progress"></span>
+  </div>
 </body>
 </html>
