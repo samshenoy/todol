@@ -7,6 +7,8 @@ let scope = 'all';
 let authMode = 'login';
 let notified = new Set();
 let editingTaskId = null;
+let deletingTask = null;
+let toastTimer = null;
 
 const DEFAULT_CALENDAR_SETTINGS = {
   weekStart: 'sunday',
@@ -42,12 +44,53 @@ const api = async (url, options = {}) => {
   return data;
 };
 
-function toast(msg) {
-  const el = $('#toast');
-  el.textContent = msg;
-  el.classList.add('show');
-  setTimeout(() => el.classList.remove('show'), 2800);
+function hideToast() {
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  $('#toast').classList.remove('show');
 }
+
+function toast(msg, options = {}) {
+  const el = $('#toast');
+  const opts = typeof options === 'string' ? { type: options } : options;
+  const type = opts.type || 'default';
+  const duration = opts.duration || (opts.actionLabel ? 5500 : 2800);
+
+  if (toastTimer) clearTimeout(toastTimer);
+
+  el.className = 'toast' + (type === 'danger' ? ' toast-danger' : type === 'success' ? ' toast-success' : '');
+  el.style.setProperty('--toast-ms', duration + 'ms');
+  $('#toastIcon').textContent = opts.icon || (type === 'danger' ? '!' : '✓');
+  $('#toastText').textContent = msg;
+
+  const actionBtn = $('#toastAction');
+  if (opts.actionLabel && typeof opts.onAction === 'function') {
+    actionBtn.textContent = opts.actionLabel;
+    actionBtn.classList.remove('hidden');
+    actionBtn.onclick = async () => {
+      actionBtn.disabled = true;
+      hideToast();
+      try {
+        await opts.onAction();
+      } catch (err) {
+        toast(err.message, 'danger');
+      } finally {
+        actionBtn.disabled = false;
+      }
+    };
+  } else {
+    actionBtn.classList.add('hidden');
+    actionBtn.onclick = null;
+  }
+
+  void el.offsetWidth;
+  el.classList.add('show');
+  toastTimer = setTimeout(hideToast, duration);
+}
+
+$('#toastDismiss').onclick = hideToast;
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -306,15 +349,70 @@ function wireTaskCardEvents(container) {
         toast(err.message);
       }
     };
-    card.querySelector('.remove').onclick = async () => {
-      if (confirm('Delete this task?')) {
-        await api('/tasks/' + id, { method: 'DELETE' });
-        await refresh();
-      }
-    };
+    card.querySelector('.remove').onclick = () => openDeleteTaskModal(t);
     card.querySelector('.edit').onclick = () => openEditTaskModal(t);
   });
 }
+
+function openDeleteTaskModal(t) {
+  deletingTask = { ...t };
+  const lname = lists.find(l => l._id === t.listId)?.name || 'List';
+  const due = t.dueAt ? new Date(t.dueAt) : null;
+  const late = due && !t.completed && due < new Date();
+  $('#deleteTaskPreviewTitle').textContent = t.title;
+  $('#deleteTaskPreviewMeta').innerHTML =
+    `<span class="pill">${esc(lname)}</span>` +
+    `<span class="pill priority-${t.priority}">${t.priority}</span>` +
+    `<span class="${late ? 'overdue' : ''}">${due ? '◷ ' + (late ? 'Overdue · ' : '') + dateText(t.dueAt) : 'No due date'}</span>`;
+  $('#deleteTaskMessage').textContent = '';
+  $('#confirmDeleteTaskBtn').disabled = false;
+  $('#deleteTaskModal').classList.remove('hidden');
+  $('#confirmDeleteTaskBtn').focus();
+}
+
+$('#confirmDeleteTaskBtn').onclick = async () => {
+  if (!deletingTask) return;
+  const snapshot = { ...deletingTask };
+  const btn = $('#confirmDeleteTaskBtn');
+  btn.disabled = true;
+  $('#deleteTaskMessage').textContent = '';
+  try {
+    await api('/tasks/' + snapshot._id, { method: 'DELETE' });
+    deletingTask = null;
+    $('#deleteTaskModal').classList.add('hidden');
+    await refresh();
+    toast(`Deleted "${snapshot.title}"`, {
+      type: 'danger',
+      icon: '🗑',
+      duration: 5500,
+      actionLabel: 'Undo',
+      onAction: async () => {
+        const listStillExists = lists.some(l => l._id === snapshot.listId);
+        const fallbackListId = listStillExists ? snapshot.listId : (lists[0] && lists[0]._id);
+        if (!fallbackListId) throw new Error('No list available to restore task.');
+        const created = await api('/tasks', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: snapshot.title,
+            listId: fallbackListId,
+            notes: snapshot.notes || '',
+            dueAt: snapshot.dueAt || null,
+            priority: snapshot.priority || 'medium'
+          })
+        });
+        if (snapshot.completed) {
+          await api('/tasks/' + created._id, { method: 'PATCH', body: JSON.stringify({ completed: true }) });
+        }
+        await refresh();
+        toast('Task restored', { type: 'success' });
+      }
+    });
+  } catch (err) {
+    $('#deleteTaskMessage').textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
 
 function openEditTaskModal(t) {
   editingTaskId = t._id;
@@ -908,6 +1006,29 @@ $('#logoutBtn').onclick = () => {
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => {
   $('#' + b.dataset.close).classList.add('hidden');
   if (b.dataset.close === 'editTaskModal') closeDuePicker();
+  if (b.dataset.close === 'deleteTaskModal') deletingTask = null;
+});
+
+document.querySelectorAll('.modal').forEach(modal => {
+  modal.addEventListener('click', e => {
+    if (e.target !== modal) return;
+    modal.classList.add('hidden');
+    if (modal.id === 'editTaskModal') closeDuePicker();
+    if (modal.id === 'deleteTaskModal') deletingTask = null;
+  });
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (!$('#duePickerPopover').classList.contains('hidden')) {
+    closeDuePicker();
+    return;
+  }
+  const openModal = [...document.querySelectorAll('.modal')].find(m => !m.classList.contains('hidden'));
+  if (openModal) {
+    openModal.classList.add('hidden');
+    if (openModal.id === 'deleteTaskModal') deletingTask = null;
+  }
 });
 
 $('#resetPasswordBtn').onclick = () => {
