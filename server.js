@@ -14,11 +14,20 @@ const JWT_SECRET = process.env.JWT_SECRET || 'CHANGE_THIS_SECRET_BEFORE_DEPLOYME
 app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
+const calendarSettingsSchema = new mongoose.Schema({
+  weekStart: { type: String, enum: ['sunday', 'monday'], default: 'sunday' },
+  timeFormat: { type: String, enum: ['12h', '24h'], default: '12h' },
+  defaultView: { type: String, enum: ['month', 'week'], default: 'month' },
+  showCompleted: { type: Boolean, default: true },
+  accent: { type: String, default: '#8665f6', maxlength: 20 }
+}, { _id: false });
+
 const userSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true, maxlength: 80 },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   passwordHash: { type: String, required: true },
   theme: { type: String, enum: ['light', 'dark'], default: 'dark' },
+  calendarSettings: { type: calendarSettingsSchema, default: () => ({}) },
   resetTokenHash: String,
   resetTokenExpires: Date
 }, { timestamps: true });
@@ -65,6 +74,26 @@ function hasConfiguredSmtp() {
   return true;
 }
 
+function publicCalendarSettings(cs) {
+  const s = cs || {};
+  return {
+    weekStart: s.weekStart === 'monday' ? 'monday' : 'sunday',
+    timeFormat: s.timeFormat === '24h' ? '24h' : '12h',
+    defaultView: s.defaultView === 'week' ? 'week' : 'month',
+    showCompleted: s.showCompleted !== false,
+    accent: /^#[0-9a-fA-F]{6}$/.test(s.accent || '') ? s.accent : '#8665f6'
+  };
+}
+
+function publicUser(u) {
+  return {
+    name: u.name,
+    email: u.email,
+    theme: u.theme,
+    calendarSettings: publicCalendarSettings(u.calendarSettings)
+  };
+}
+
 app.post('/api/auth/signup', asyncRoute(async (req, res) => {
   const body = req.body || {};
   const name = String(body.name || '').trim();
@@ -79,7 +108,7 @@ app.post('/api/auth/signup', asyncRoute(async (req, res) => {
   const user = await User.create({ name, email, passwordHash: await bcrypt.hash(password, 12) });
   await List.insertMany(['Personal', 'Chores', 'College'].map(n => ({ userId: user._id, name: n })));
   const token = jwt.sign({ id: user._id.toString() }, JWT_SECRET, { expiresIn: '7d' });
-  res.status(201).json({ token, user: { name: user.name, email: user.email, theme: user.theme } });
+  res.status(201).json({ token, user: publicUser(user) });
 }));
 
 app.post('/api/auth/login', asyncRoute(async (req, res) => {
@@ -90,13 +119,13 @@ app.post('/api/auth/login', asyncRoute(async (req, res) => {
     return res.status(401).json({ error: 'Incorrect email or password.' });
   }
   const token = jwt.sign({ id: user._id.toString() }, JWT_SECRET, { expiresIn: '7d' });
-  res.json({ token, user: { name: user.name, email: user.email, theme: user.theme } });
+  res.json({ token, user: publicUser(user) });
 }));
 
 app.get('/api/auth/me', auth, asyncRoute(async (req, res) => {
-  const u = await User.findById(req.user.id).select('name email theme');
+  const u = await User.findById(req.user.id).select('name email theme calendarSettings');
   if (!u) return res.status(404).json({ error: 'Account not found.' });
-  res.json(u);
+  res.json(publicUser(u));
 }));
 
 app.post('/api/auth/forgot-password', asyncRoute(async (req, res) => {
@@ -191,18 +220,56 @@ app.delete('/api/account', auth, asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/settings', auth, asyncRoute(async (req, res) => {
-  const u = await User.findById(req.user.id).select('theme');
+  const u = await User.findById(req.user.id).select('theme calendarSettings');
   if (!u) return res.status(404).json({ error: 'Account not found.' });
-  res.json({ theme: u.theme });
+  res.json({ theme: u.theme, calendarSettings: publicCalendarSettings(u.calendarSettings) });
 }));
 
 app.patch('/api/settings', auth, asyncRoute(async (req, res) => {
-  if (!['light', 'dark'].includes(req.body && req.body.theme)) {
-    return res.status(400).json({ error: 'Invalid theme.' });
+  const body = req.body || {};
+  const updates = {};
+  if (body.theme !== undefined) {
+    if (!['light', 'dark'].includes(body.theme)) {
+      return res.status(400).json({ error: 'Invalid theme.' });
+    }
+    updates.theme = body.theme;
   }
-  const u = await User.findByIdAndUpdate(req.user.id, { theme: req.body.theme }, { new: true }).select('theme');
+  if (body.calendarSettings !== undefined) {
+    const cs = body.calendarSettings || {};
+    if (cs.weekStart !== undefined) {
+      if (!['sunday', 'monday'].includes(cs.weekStart)) {
+        return res.status(400).json({ error: 'Invalid week start setting.' });
+      }
+      updates['calendarSettings.weekStart'] = cs.weekStart;
+    }
+    if (cs.timeFormat !== undefined) {
+      if (!['12h', '24h'].includes(cs.timeFormat)) {
+        return res.status(400).json({ error: 'Invalid time format setting.' });
+      }
+      updates['calendarSettings.timeFormat'] = cs.timeFormat;
+    }
+    if (cs.defaultView !== undefined) {
+      if (!['month', 'week'].includes(cs.defaultView)) {
+        return res.status(400).json({ error: 'Invalid default calendar view.' });
+      }
+      updates['calendarSettings.defaultView'] = cs.defaultView;
+    }
+    if (cs.showCompleted !== undefined) {
+      updates['calendarSettings.showCompleted'] = Boolean(cs.showCompleted);
+    }
+    if (cs.accent !== undefined) {
+      if (!/^#[0-9a-fA-F]{6}$/.test(String(cs.accent))) {
+        return res.status(400).json({ error: 'Invalid calendar accent color.' });
+      }
+      updates['calendarSettings.accent'] = String(cs.accent);
+    }
+  }
+  if (!Object.keys(updates).length) {
+    return res.status(400).json({ error: 'No valid settings provided.' });
+  }
+  const u = await User.findByIdAndUpdate(req.user.id, { $set: updates }, { new: true }).select('theme calendarSettings');
   if (!u) return res.status(404).json({ error: 'Account not found.' });
-  res.json({ theme: u.theme });
+  res.json({ theme: u.theme, calendarSettings: publicCalendarSettings(u.calendarSettings) });
 }));
 
 app.get('/api/lists', auth, asyncRoute(async (req, res) => {
