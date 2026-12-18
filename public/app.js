@@ -8,6 +8,26 @@ let authMode = 'login';
 let notified = new Set();
 let editingTaskId = null;
 
+const DEFAULT_CALENDAR_SETTINGS = {
+  weekStart: 'sunday',
+  timeFormat: '12h',
+  defaultView: 'month',
+  showCompleted: true,
+  accent: '#8665f6'
+};
+
+let calSettings = { ...DEFAULT_CALENDAR_SETTINGS };
+let calViewMode = 'month';
+let calCursor = new Date();
+let calSelectedDay = dateKeyFromDate(new Date());
+
+// Due picker popover state
+let dpTarget = null; // { inputId, labelId, clearId, triggerId }
+let dpViewMonth = new Date();
+let dpSelectedDate = null; // Date (local Y/M/D)
+let dpHour24 = 9;
+let dpMinute = 0;
+
 const api = async (url, options = {}) => {
   const res = await fetch('/api' + url, {
     ...options,
@@ -33,17 +53,104 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function dateKeyFromDate(dt) {
+  return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+}
+
+function dateFromKey(key) {
+  const [y, m, d] = key.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function formatTime(dt) {
+  return dt.toLocaleTimeString([], {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: calSettings.timeFormat !== '24h'
+  });
+}
+
 function dateText(d) {
   if (!d) return 'No due date';
   const dt = new Date(d);
-  return dt.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return dt.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + formatTime(dt);
 }
 
-function toLocalInputValue(d) {
-  if (!d) return '';
-  const dt = new Date(d);
-  const pad = n => String(n).padStart(2, '0');
-  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+function weekdayNames(short = true) {
+  const base = short
+    ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+    : ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  return calSettings.weekStart === 'monday' ? [...base.slice(1), base[0]] : base;
+}
+
+function applyCalendarSettings(next) {
+  calSettings = {
+    ...DEFAULT_CALENDAR_SETTINGS,
+    ...(next || {})
+  };
+  document.documentElement.style.setProperty('--cal-accent', calSettings.accent || '#8665f6');
+
+  // Sync customize panel & settings modal controls
+  $('#calWeekStartSelect').value = calSettings.weekStart;
+  $('#calTimeFormatSelect').value = calSettings.timeFormat;
+  $('#calDefaultViewSelect').value = calSettings.defaultView;
+  $('#calShowCompleted').checked = calSettings.showCompleted;
+  $('#calAccentColor').value = calSettings.accent;
+
+  $('#settingsWeekStart').value = calSettings.weekStart;
+  $('#settingsTimeFormat').value = calSettings.timeFormat;
+  $('#settingsDefaultView').value = calSettings.defaultView;
+
+  document.querySelectorAll('#calAccentSwatches .swatch').forEach(sw => {
+    sw.classList.toggle('active', sw.dataset.accent.toLowerCase() === calSettings.accent.toLowerCase());
+  });
+
+  // Refresh displayed due labels and views
+  syncDueFieldDisplay('taskDue', 'taskDueLabel', 'taskDueClear', 'Due date');
+  syncDueFieldDisplay('editTaskDue', 'editTaskDueLabel', 'editTaskDueClear', 'No due date');
+  renderTasks();
+  if (scope === 'calendar') renderCalendar();
+  if (!$('#duePickerPopover').classList.contains('hidden')) renderDuePicker();
+}
+
+async function saveCalendarSettings(partial, resetActiveView = false) {
+  const merged = { ...calSettings, ...partial };
+  if (resetActiveView && partial.defaultView) {
+    calViewMode = partial.defaultView;
+  }
+  applyCalendarSettings(merged);
+  try {
+    const res = await api('/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ calendarSettings: partial })
+    });
+    if (res.calendarSettings) {
+      if (user) user.calendarSettings = res.calendarSettings;
+      applyCalendarSettings(res.calendarSettings);
+    }
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+function syncDueFieldDisplay(inputId, labelId, clearId, emptyLabel) {
+  const iso = $('#' + inputId).value;
+  if (!iso) {
+    $('#' + labelId).textContent = emptyLabel;
+    $('#' + clearId).classList.add('hidden');
+  } else {
+    $('#' + labelId).textContent = dateText(iso);
+    $('#' + clearId).classList.remove('hidden');
+  }
+}
+
+function setDueFieldValue(inputId, labelId, clearId, emptyLabel, iso) {
+  $('#' + inputId).value = iso || '';
+  syncDueFieldDisplay(inputId, labelId, clearId, emptyLabel);
 }
 
 function clearSession() {
@@ -122,13 +229,16 @@ async function boot() {
   try {
     user = await api('/auth/me');
     lists = await api('/lists');
-    await refresh();
     applyTheme(user.theme || 'dark');
+    applyCalendarSettings(user.calendarSettings);
+    calViewMode = calSettings.defaultView;
+    await refresh();
     $('#userName').textContent = user.name;
     $('#avatar').textContent = (user.name || 'U')[0].toUpperCase();
     $('#todayLabel').textContent = new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }).toUpperCase();
     showApp();
     renderLists();
+    renderScopeView();
     startReminderLoop();
     if ('Notification' in window && Notification.permission === 'default') {
       Notification.requestPermission().catch(() => {});
@@ -142,6 +252,7 @@ async function boot() {
 async function refresh() {
   tasks = await api('/tasks');
   renderTasks();
+  if (scope === 'calendar') renderCalendar();
 }
 
 function renderLists() {
@@ -152,37 +263,41 @@ function renderLists() {
     $('#pageTitle').textContent = lists.find(l => l._id === scope)?.name || 'Tasks';
     document.querySelectorAll('[data-scope]').forEach(x => x.classList.remove('active'));
     renderLists();
-    renderTasks();
+    renderScopeView();
   });
   $('#taskListSelect').innerHTML = lists.map(l => `<option value="${l._id}">${esc(l.name)}</option>`).join('');
 }
 
-function visibleTasks() {
+function filteredTasksBase() {
   let arr = [...tasks];
   const s = $('#statusFilter').value;
   const p = $('#priorityFilter').value;
   const q = $('#searchInput').value.toLowerCase().trim();
-  if (scope === 'today') arr = arr.filter(t => t.dueAt && new Date(t.dueAt).toDateString() === new Date().toDateString());
-  else if (scope !== 'all') arr = arr.filter(t => t.listId === scope);
   if (s !== 'all') arr = arr.filter(t => s === 'completed' ? t.completed : !t.completed);
   if (p !== 'all') arr = arr.filter(t => t.priority === p);
   if (q) arr = arr.filter(t => t.title.toLowerCase().includes(q) || t.notes?.toLowerCase().includes(q));
   return arr;
 }
 
-function renderTasks() {
-  const arr = visibleTasks();
-  const list = $('#taskList');
-  list.innerHTML = arr.map(t => {
-    const due = t.dueAt ? new Date(t.dueAt) : null;
-    const late = due && !t.completed && due < new Date();
-    const lname = lists.find(l => l._id === t.listId)?.name || 'List';
-    return `<article class="task-card ${t.completed ? 'done' : ''}" data-id="${t._id}"><input class="check" type="checkbox" ${t.completed ? 'checked' : ''} aria-label="Complete task"><div class="task-info"><div class="task-title">${esc(t.title)}</div><div class="task-meta"><span class="pill">${esc(lname)}</span><span class="pill priority-${t.priority}">${t.priority}</span><span class="${late ? 'overdue' : ''}">${due ? '◷ ' + (late ? 'Overdue · ' : '') + dateText(t.dueAt) : 'No due date'}</span></div></div><button class="delete-task edit" title="Edit task">✎</button><button class="delete-task remove" title="Delete task">×</button></article>`;
-  }).join('');
-  $('#emptyState').classList.toggle('hidden', arr.length > 0);
-  list.querySelectorAll('.task-card').forEach(card => {
+function visibleTasks() {
+  let arr = filteredTasksBase();
+  if (scope === 'today') arr = arr.filter(t => t.dueAt && new Date(t.dueAt).toDateString() === new Date().toDateString());
+  else if (scope !== 'all' && scope !== 'calendar') arr = arr.filter(t => t.listId === scope);
+  return arr;
+}
+
+function buildTaskCardHtml(t) {
+  const due = t.dueAt ? new Date(t.dueAt) : null;
+  const late = due && !t.completed && due < new Date();
+  const lname = lists.find(l => l._id === t.listId)?.name || 'List';
+  return `<article class="task-card ${t.completed ? 'done' : ''}" data-id="${t._id}"><input class="check" type="checkbox" ${t.completed ? 'checked' : ''} aria-label="Complete task"><div class="task-info"><div class="task-title">${esc(t.title)}</div><div class="task-meta"><span class="pill">${esc(lname)}</span><span class="pill priority-${t.priority}">${t.priority}</span><span class="${late ? 'overdue' : ''}">${due ? '◷ ' + (late ? 'Overdue · ' : '') + dateText(t.dueAt) : 'No due date'}</span></div></div><button class="delete-task edit" title="Edit task">✎</button><button class="delete-task remove" title="Delete task">×</button></article>`;
+}
+
+function wireTaskCardEvents(container) {
+  container.querySelectorAll('.task-card').forEach(card => {
     const id = card.dataset.id;
     const t = tasks.find(x => x._id === id);
+    if (!t) return;
     card.querySelector('.check').onchange = async e => {
       try {
         await api('/tasks/' + id, { method: 'PATCH', body: JSON.stringify({ completed: e.target.checked }) });
@@ -197,16 +312,28 @@ function renderTasks() {
         await refresh();
       }
     };
-    card.querySelector('.edit').onclick = () => {
-      editingTaskId = id;
-      $('#editTaskTitle').value = t.title;
-      $('#editTaskDue').value = toLocalInputValue(t.dueAt);
-      $('#editTaskPriority').value = t.priority || 'medium';
-      $('#editTaskMessage').textContent = '';
-      $('#editTaskModal').classList.remove('hidden');
-      $('#editTaskTitle').focus();
-    };
+    card.querySelector('.edit').onclick = () => openEditTaskModal(t);
   });
+}
+
+function openEditTaskModal(t) {
+  editingTaskId = t._id;
+  $('#editTaskTitle').value = t.title;
+  setDueFieldValue('editTaskDue', 'editTaskDueLabel', 'editTaskDueClear', 'No due date', t.dueAt || '');
+  $('#editTaskPriority').value = t.priority || 'medium';
+  $('#editTaskMessage').textContent = '';
+  $('#editTaskModal').classList.remove('hidden');
+  $('#editTaskTitle').focus();
+}
+
+function renderTasks() {
+  const arr = visibleTasks();
+  const list = $('#taskList');
+  list.innerHTML = arr.map(buildTaskCardHtml).join('');
+  wireTaskCardEvents(list);
+  if (scope !== 'calendar') {
+    $('#emptyState').classList.toggle('hidden', arr.length > 0);
+  }
   const open = tasks.filter(t => !t.completed).length;
   const done = tasks.length - open;
   const over = tasks.filter(t => !t.completed && t.dueAt && new Date(t.dueAt) < new Date()).length;
@@ -219,20 +346,463 @@ function renderTasks() {
   $('#progressBar').style.width = pct + '%';
 }
 
+function renderScopeView() {
+  const isCal = scope === 'calendar';
+  $('#calendarSection').classList.toggle('hidden', !isCal);
+  $('#taskList').classList.toggle('hidden', isCal);
+  if (isCal) {
+    $('#emptyState').classList.add('hidden');
+    renderCalendar();
+  } else {
+    renderTasks();
+  }
+}
+
+/* ---------------- Calendar View ---------------- */
+function calendarTasksMap() {
+  const map = new Map();
+  let arr = filteredTasksBase().filter(t => Boolean(t.dueAt));
+  if (!calSettings.showCompleted) {
+    arr = arr.filter(t => !t.completed);
+  }
+  for (const t of arr) {
+    const key = dateKeyFromDate(new Date(t.dueAt));
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(t);
+  }
+  for (const [, list] of map) {
+    list.sort((a, b) => new Date(a.dueAt) - new Date(b.dueAt));
+  }
+  return map;
+}
+
+function startOfWeek(dt) {
+  const d = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+  const firstDay = calSettings.weekStart === 'monday' ? 1 : 0;
+  const diff = (d.getDay() - firstDay + 7) % 7;
+  d.setDate(d.getDate() - diff);
+  return d;
+}
+
+function scheduleComposerForDay(dayKey) {
+  const existing = $('#taskDue').value;
+  let h = 9;
+  let m = 0;
+  if (existing) {
+    const prev = new Date(existing);
+    h = prev.getHours();
+    m = prev.getMinutes();
+  }
+  const dt = dateFromKey(dayKey);
+  dt.setHours(h, m, 0, 0);
+  setDueFieldValue('taskDue', 'taskDueLabel', 'taskDueClear', 'Due date', dt.toISOString());
+  $('#taskTitle').focus();
+  toast('Due date set to ' + dt.toLocaleDateString([], { month: 'short', day: 'numeric' }));
+}
+
+function renderCalendar() {
+  const taskMap = calendarTasksMap();
+  const todayKey = dateKeyFromDate(new Date());
+
+  $('#calViewMonth').classList.toggle('active', calViewMode === 'month');
+  $('#calViewWeek').classList.toggle('active', calViewMode === 'week');
+  $('#calMonthGrid').classList.toggle('hidden', calViewMode !== 'month');
+  $('#calWeekGrid').classList.toggle('hidden', calViewMode !== 'week');
+  $('#calDayDetail').classList.toggle('hidden', calViewMode !== 'month');
+
+  if (calViewMode === 'month') {
+    const y = calCursor.getFullYear();
+    const m = calCursor.getMonth();
+    $('#calRangeTitle').textContent = new Date(y, m, 1).toLocaleDateString([], { month: 'long', year: 'numeric' });
+
+    const firstOfMonth = new Date(y, m, 1);
+    const firstDayIdx = calSettings.weekStart === 'monday' ? 1 : 0;
+    const offset = (firstOfMonth.getDay() - firstDayIdx + 7) % 7;
+    const gridStart = new Date(y, m, 1 - offset);
+
+    const lastOfMonth = new Date(y, m + 1, 0);
+    const totalDays = offset + lastOfMonth.getDate();
+    const cellCount = totalDays > 35 ? 42 : 35;
+
+    const weekdaysHtml = weekdayNames(true).map(d => `<div class="cal-weekday">${d}</div>`).join('');
+    let cellsHtml = '';
+    for (let i = 0; i < cellCount; i++) {
+      const cellDate = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
+      const key = dateKeyFromDate(cellDate);
+      const inMonth = cellDate.getMonth() === m;
+      const isToday = key === todayKey;
+      const isSelected = key === calSelectedDay;
+      const dayTasks = taskMap.get(key) || [];
+      const shown = dayTasks.slice(0, 3);
+      const extra = dayTasks.length - shown.length;
+
+      const chipsHtml = shown.map(t => {
+        const tm = formatTime(new Date(t.dueAt));
+        return `<button type="button" class="cal-chip priority-${t.priority} ${t.completed ? 'done' : ''}" data-task-id="${t._id}" title="${esc(t.title)} (${tm})"><span class="cal-chip-time">${esc(tm)}</span><span class="cal-chip-title">${esc(t.title)}</span></button>`;
+      }).join('');
+
+      cellsHtml += `<div class="cal-cell ${inMonth ? '' : 'other-month'} ${isToday ? 'today' : ''} ${isSelected ? 'selected' : ''}" data-day="${key}">
+        <div class="cal-cell-top">
+          <span class="cal-day-num">${cellDate.getDate()}</span>
+          <button type="button" class="cal-cell-add" data-add-day="${key}" title="Schedule task on this day">＋</button>
+        </div>
+        <div class="cal-chips">${chipsHtml}${extra > 0 ? `<div class="cal-more">+${extra} more</div>` : ''}</div>
+      </div>`;
+    }
+
+    const monthWrap = $('#calMonthGrid');
+    monthWrap.innerHTML = `<div class="cal-weekdays">${weekdaysHtml}</div><div class="cal-grid">${cellsHtml}</div>`;
+
+    monthWrap.querySelectorAll('.cal-cell').forEach(cell => {
+      cell.onclick = e => {
+        const chip = e.target.closest('[data-task-id]');
+        if (chip) {
+          e.stopPropagation();
+          const t = tasks.find(x => x._id === chip.dataset.taskId);
+          if (t) openEditTaskModal(t);
+          return;
+        }
+        const addBtn = e.target.closest('[data-add-day]');
+        if (addBtn) {
+          e.stopPropagation();
+          calSelectedDay = addBtn.dataset.addDay;
+          scheduleComposerForDay(calSelectedDay);
+          renderCalendar();
+          return;
+        }
+        calSelectedDay = cell.dataset.day;
+        renderCalendar();
+      };
+    });
+
+    renderSelectedDayDetail(taskMap);
+  } else {
+    const start = startOfWeek(calCursor);
+    const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+    const startStr = start.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    const endStr = end.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+    $('#calRangeTitle').textContent = `${startStr} – ${endStr}`;
+
+    let colsHtml = '';
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      const key = dateKeyFromDate(d);
+      const isToday = key === todayKey;
+      const dayTasks = taskMap.get(key) || [];
+      const itemsHtml = dayTasks.length
+        ? dayTasks.map(t => {
+            const lname = lists.find(l => l._id === t.listId)?.name || 'List';
+            return `<div class="cal-week-item priority-${t.priority} ${t.completed ? 'done' : ''}" data-id="${t._id}">
+              <div class="cal-week-item-top">
+                <input class="check week-check" type="checkbox" ${t.completed ? 'checked' : ''} aria-label="Complete task">
+                <span class="cal-week-title">${esc(t.title)}</span>
+              </div>
+              <div class="cal-week-meta"><span>${esc(formatTime(new Date(t.dueAt)))}</span><span>${esc(lname)}</span></div>
+            </div>`;
+          }).join('')
+        : '<p class="muted cal-day-empty">No tasks</p>';
+
+      colsHtml += `<div class="cal-week-col ${isToday ? 'today' : ''}">
+        <div class="cal-week-col-head">
+          <div>
+            <strong>${d.toLocaleDateString([], { weekday: 'short' })}</strong>
+            <span>${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}</span>
+          </div>
+          <button type="button" class="icon-btn" data-add-day="${key}" title="Schedule task on this day">＋</button>
+        </div>
+        ${itemsHtml}
+      </div>`;
+    }
+
+    const weekWrap = $('#calWeekGrid');
+    weekWrap.innerHTML = colsHtml;
+    weekWrap.querySelectorAll('[data-add-day]').forEach(btn => {
+      btn.onclick = () => scheduleComposerForDay(btn.dataset.addDay);
+    });
+    weekWrap.querySelectorAll('.week-check').forEach(chk => {
+      chk.onchange = async e => {
+        const id = e.target.closest('.cal-week-item').dataset.id;
+        try {
+          await api('/tasks/' + id, { method: 'PATCH', body: JSON.stringify({ completed: e.target.checked }) });
+          await refresh();
+        } catch (err) {
+          toast(err.message);
+        }
+      };
+    });
+    weekWrap.querySelectorAll('.cal-week-title').forEach(el => {
+      el.onclick = () => {
+        const id = el.closest('.cal-week-item').dataset.id;
+        const t = tasks.find(x => x._id === id);
+        if (t) openEditTaskModal(t);
+      };
+    });
+  }
+}
+
+function renderSelectedDayDetail(taskMap) {
+  const dt = dateFromKey(calSelectedDay);
+  $('#calSelectedDayTitle').textContent = dt.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  const dayTasks = taskMap.get(calSelectedDay) || [];
+  const listEl = $('#calDayTaskList');
+  listEl.innerHTML = dayTasks.map(buildTaskCardHtml).join('');
+  wireTaskCardEvents(listEl);
+  $('#calDayEmpty').classList.toggle('hidden', dayTasks.length > 0);
+}
+
+$('#calPrev').onclick = () => {
+  if (calViewMode === 'month') {
+    calCursor = new Date(calCursor.getFullYear(), calCursor.getMonth() - 1, 1);
+  } else {
+    calCursor = new Date(calCursor.getFullYear(), calCursor.getMonth(), calCursor.getDate() - 7);
+  }
+  renderCalendar();
+};
+
+$('#calNext').onclick = () => {
+  if (calViewMode === 'month') {
+    calCursor = new Date(calCursor.getFullYear(), calCursor.getMonth() + 1, 1);
+  } else {
+    calCursor = new Date(calCursor.getFullYear(), calCursor.getMonth(), calCursor.getDate() + 7);
+  }
+  renderCalendar();
+};
+
+$('#calToday').onclick = () => {
+  calCursor = new Date();
+  calSelectedDay = dateKeyFromDate(calCursor);
+  renderCalendar();
+};
+
+$('#calViewMonth').onclick = () => {
+  calViewMode = 'month';
+  renderCalendar();
+};
+
+$('#calViewWeek').onclick = () => {
+  calViewMode = 'week';
+  renderCalendar();
+};
+
+$('#calCustomizeBtn').onclick = () => {
+  $('#calCustomizePanel').classList.toggle('hidden');
+};
+
+$('#calAddForDayBtn').onclick = () => scheduleComposerForDay(calSelectedDay);
+
+$('#calWeekStartSelect').onchange = e => saveCalendarSettings({ weekStart: e.target.value });
+$('#calTimeFormatSelect').onchange = e => saveCalendarSettings({ timeFormat: e.target.value });
+$('#calDefaultViewSelect').onchange = e => saveCalendarSettings({ defaultView: e.target.value }, true);
+$('#calShowCompleted').onchange = e => saveCalendarSettings({ showCompleted: e.target.checked });
+$('#calAccentColor').onchange = e => saveCalendarSettings({ accent: e.target.value });
+document.querySelectorAll('#calAccentSwatches .swatch').forEach(sw => {
+  sw.onclick = () => saveCalendarSettings({ accent: sw.dataset.accent });
+});
+
+$('#settingsWeekStart').onchange = e => saveCalendarSettings({ weekStart: e.target.value });
+$('#settingsTimeFormat').onchange = e => saveCalendarSettings({ timeFormat: e.target.value });
+$('#settingsDefaultView').onchange = e => saveCalendarSettings({ defaultView: e.target.value }, true);
+
+/* ---------------- Custom Date & Time Picker ---------------- */
+function openDuePicker(target, triggerEl) {
+  dpTarget = target;
+  const currentIso = $('#' + target.inputId).value;
+  const baseDate = currentIso ? new Date(currentIso) : new Date();
+  dpSelectedDate = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate());
+  dpViewMonth = new Date(baseDate.getFullYear(), baseDate.getMonth(), 1);
+  dpHour24 = currentIso ? baseDate.getHours() : 9;
+  dpMinute = currentIso ? baseDate.getMinutes() : 0;
+
+  renderDuePicker();
+  const pop = $('#duePickerPopover');
+  pop.classList.remove('hidden');
+
+  const rect = triggerEl.getBoundingClientRect();
+  const popW = 310;
+  const popH = pop.offsetHeight || 400;
+  let left = rect.left;
+  if (left + popW > window.innerWidth - 12) left = window.innerWidth - popW - 12;
+  if (left < 12) left = 12;
+  let top = rect.bottom + 8;
+  if (top + popH > window.innerHeight - 12) {
+    top = Math.max(12, rect.top - popH - 8);
+  }
+  pop.style.left = left + 'px';
+  pop.style.top = top + 'px';
+}
+
+function closeDuePicker() {
+  $('#duePickerPopover').classList.add('hidden');
+  dpTarget = null;
+}
+
+function renderDuePicker() {
+  const y = dpViewMonth.getFullYear();
+  const m = dpViewMonth.getMonth();
+  $('#dpMonthLabel').textContent = new Date(y, m, 1).toLocaleDateString([], { month: 'long', year: 'numeric' });
+  $('#dpWeekdays').innerHTML = weekdayNames(true).map(d => `<span>${d}</span>`).join('');
+
+  const firstOfMonth = new Date(y, m, 1);
+  const firstDayIdx = calSettings.weekStart === 'monday' ? 1 : 0;
+  const offset = (firstOfMonth.getDay() - firstDayIdx + 7) % 7;
+  const gridStart = new Date(y, m, 1 - offset);
+  const todayKey = dateKeyFromDate(new Date());
+  const selectedKey = dpSelectedDate ? dateKeyFromDate(dpSelectedDate) : '';
+
+  let daysHtml = '';
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
+    const key = dateKeyFromDate(d);
+    const classes = ['dp-day'];
+    if (d.getMonth() !== m) classes.push('muted-day');
+    if (key === todayKey) classes.push('today');
+    if (key === selectedKey) classes.push('selected');
+    daysHtml += `<button type="button" class="${classes.join(' ')}" data-dp-day="${key}">${d.getDate()}</button>`;
+  }
+  const daysWrap = $('#dpDays');
+  daysWrap.innerHTML = daysHtml;
+  daysWrap.querySelectorAll('[data-dp-day]').forEach(btn => {
+    btn.onclick = () => {
+      dpSelectedDate = dateFromKey(btn.dataset.dpDay);
+      dpViewMonth = new Date(dpSelectedDate.getFullYear(), dpSelectedDate.getMonth(), 1);
+      renderDuePicker();
+    };
+  });
+
+  // Render hour/minute selectors according to 12h/24h setting
+  const is24 = calSettings.timeFormat === '24h';
+  const hourSelect = $('#dpHour');
+  const amPmWrap = $('#dpAmPmWrap');
+  if (is24) {
+    amPmWrap.classList.add('hidden');
+    hourSelect.innerHTML = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${pad2(h)}</option>`).join('');
+    hourSelect.value = String(dpHour24);
+  } else {
+    amPmWrap.classList.remove('hidden');
+    const h12 = (dpHour24 % 12) || 12;
+    const isPm = dpHour24 >= 12;
+    hourSelect.innerHTML = [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(h => `<option value="${h}">${h}</option>`).join('');
+    hourSelect.value = String(h12);
+    $('#dpAmBtn').classList.toggle('active', !isPm);
+    $('#dpPmBtn').classList.toggle('active', isPm);
+  }
+
+  const mins = new Set(Array.from({ length: 12 }, (_, i) => i * 5));
+  mins.add(dpMinute);
+  const sortedMins = [...mins].sort((a, b) => a - b);
+  const minSelect = $('#dpMinute');
+  minSelect.innerHTML = sortedMins.map(mm => `<option value="${mm}">${pad2(mm)}</option>`).join('');
+  minSelect.value = String(dpMinute);
+
+  const quickHours = [9, 12, 17, 20];
+  const quickWrap = $('#dpQuickTimes');
+  quickWrap.innerHTML = quickHours.map(h => {
+    const tmp = new Date(2026, 0, 1, h, 0);
+    return `<button type="button" class="dp-qtime" data-qh="${h}">${formatTime(tmp)}</button>`;
+  }).join('');
+  quickWrap.querySelectorAll('[data-qh]').forEach(btn => {
+    btn.onclick = () => {
+      dpHour24 = Number(btn.dataset.qh);
+      dpMinute = 0;
+      renderDuePicker();
+    };
+  });
+}
+
+$('#dpPrevMonth').onclick = () => {
+  dpViewMonth = new Date(dpViewMonth.getFullYear(), dpViewMonth.getMonth() - 1, 1);
+  renderDuePicker();
+};
+
+$('#dpNextMonth').onclick = () => {
+  dpViewMonth = new Date(dpViewMonth.getFullYear(), dpViewMonth.getMonth() + 1, 1);
+  renderDuePicker();
+};
+
+$('#dpHour').onchange = e => {
+  const val = Number(e.target.value);
+  if (calSettings.timeFormat === '24h') {
+    dpHour24 = val;
+  } else {
+    const isPm = dpHour24 >= 12;
+    dpHour24 = isPm ? (val === 12 ? 12 : val + 12) : (val === 12 ? 0 : val);
+  }
+};
+
+$('#dpMinute').onchange = e => {
+  dpMinute = Number(e.target.value);
+};
+
+$('#dpAmBtn').onclick = () => {
+  if (dpHour24 >= 12) dpHour24 -= 12;
+  renderDuePicker();
+};
+
+$('#dpPmBtn').onclick = () => {
+  if (dpHour24 < 12) dpHour24 += 12;
+  renderDuePicker();
+};
+
+document.querySelectorAll('.dp-preset').forEach(btn => {
+  btn.onclick = () => {
+    const p = btn.dataset.preset;
+    if (p === 'clear') {
+      if (dpTarget) {
+        setDueFieldValue(dpTarget.inputId, dpTarget.labelId, dpTarget.clearId, dpTarget.emptyLabel, '');
+      }
+      closeDuePicker();
+      return;
+    }
+    const base = new Date();
+    if (p === 'tomorrow') base.setDate(base.getDate() + 1);
+    if (p === 'nextweek') base.setDate(base.getDate() + 7);
+    dpSelectedDate = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+    dpViewMonth = new Date(dpSelectedDate.getFullYear(), dpSelectedDate.getMonth(), 1);
+    renderDuePicker();
+  };
+});
+
+$('#dpCancelBtn').onclick = closeDuePicker;
+
+$('#dpApplyBtn').onclick = () => {
+  if (!dpTarget) return;
+  const dt = dpSelectedDate ? new Date(dpSelectedDate.getFullYear(), dpSelectedDate.getMonth(), dpSelectedDate.getDate()) : new Date();
+  dt.setHours(dpHour24, dpMinute, 0, 0);
+  setDueFieldValue(dpTarget.inputId, dpTarget.labelId, dpTarget.clearId, dpTarget.emptyLabel, dt.toISOString());
+  closeDuePicker();
+};
+
+const TASK_DUE_TARGET = { inputId: 'taskDue', labelId: 'taskDueLabel', clearId: 'taskDueClear', emptyLabel: 'Due date' };
+const EDIT_DUE_TARGET = { inputId: 'editTaskDue', labelId: 'editTaskDueLabel', clearId: 'editTaskDueClear', emptyLabel: 'No due date' };
+
+$('#taskDueBtn').onclick = () => openDuePicker(TASK_DUE_TARGET, $('#taskDueBtn'));
+$('#taskDueClear').onclick = () => setDueFieldValue('taskDue', 'taskDueLabel', 'taskDueClear', 'Due date', '');
+$('#editTaskDueBtn').onclick = () => openDuePicker(EDIT_DUE_TARGET, $('#editTaskDueBtn'));
+$('#editTaskDueClear').onclick = () => setDueFieldValue('editTaskDue', 'editTaskDueLabel', 'editTaskDueClear', 'No due date', '');
+
+document.addEventListener('click', e => {
+  const pop = $('#duePickerPopover');
+  if (pop.classList.contains('hidden')) return;
+  if (pop.contains(e.target) || e.target.closest('.due-trigger')) return;
+  closeDuePicker();
+});
+
+/* ---------------- Task & List Forms ---------------- */
 $('#taskForm').onsubmit = async e => {
   e.preventDefault();
   try {
+    const dueIso = $('#taskDue').value;
     await api('/tasks', {
       method: 'POST',
       body: JSON.stringify({
         title: $('#taskTitle').value,
         listId: $('#taskListSelect').value,
-        dueAt: $('#taskDue').value ? new Date($('#taskDue').value).toISOString() : null,
+        dueAt: dueIso || null,
         priority: $('#taskPriority').value
       })
     });
     $('#taskTitle').value = '';
-    $('#taskDue').value = '';
+    setDueFieldValue('taskDue', 'taskDueLabel', 'taskDueClear', 'Due date', '');
     await refresh();
     toast('Task added');
   } catch (err) {
@@ -275,18 +845,19 @@ $('#editTaskForm').onsubmit = async e => {
     $('#editTaskMessage').textContent = 'Task title is required.';
     return;
   }
-  const dueVal = $('#editTaskDue').value;
+  const dueIso = $('#editTaskDue').value;
   try {
     await api('/tasks/' + editingTaskId, {
       method: 'PATCH',
       body: JSON.stringify({
         title,
-        dueAt: dueVal ? new Date(dueVal).toISOString() : null,
+        dueAt: dueIso || null,
         priority: $('#editTaskPriority').value
       })
     });
     editingTaskId = null;
     $('#editTaskModal').classList.add('hidden');
+    closeDuePicker();
     await refresh();
     toast('Task updated');
   } catch (err) {
@@ -294,13 +865,18 @@ $('#editTaskForm').onsubmit = async e => {
   }
 };
 
-['statusFilter', 'priorityFilter', 'searchInput'].forEach(id => $('#' + id).addEventListener('input', renderTasks));
+['statusFilter', 'priorityFilter', 'searchInput'].forEach(id => $('#' + id).addEventListener('input', () => {
+  renderTasks();
+  if (scope === 'calendar') renderCalendar();
+}));
+
 document.querySelectorAll('[data-scope]').forEach(b => b.onclick = () => {
   scope = b.dataset.scope;
-  $('#pageTitle').textContent = scope === 'today' ? 'Due today' : 'All tasks';
+  const titles = { all: 'All tasks', today: 'Due today', calendar: 'Calendar' };
+  $('#pageTitle').textContent = titles[scope] || 'All tasks';
   document.querySelectorAll('[data-scope]').forEach(x => x.classList.toggle('active', x === b));
   renderLists();
-  renderTasks();
+  renderScopeView();
 });
 
 function applyTheme(theme) {
@@ -324,11 +900,15 @@ $('#settingsBtn').onclick = () => $('#settingsModal').classList.remove('hidden')
 $('#settingsTheme').onchange = e => saveTheme(e.target.value);
 $('#logoutBtn').onclick = () => {
   clearSession();
+  closeDuePicker();
   showAuth();
   setAuthMode('login');
 };
 
-document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $('#' + b.dataset.close).classList.add('hidden'));
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => {
+  $('#' + b.dataset.close).classList.add('hidden');
+  if (b.dataset.close === 'editTaskModal') closeDuePicker();
+});
 
 $('#resetPasswordBtn').onclick = () => {
   $('#settingsModal').classList.add('hidden');

@@ -33,6 +33,7 @@
       <div class="side-label">WORKSPACE</div>
       <button class="nav-item active" data-scope="all">◫ <span>All tasks</span><span class="nav-count" id="allCount">0</span></button>
       <button class="nav-item" data-scope="today">◷ <span>Due today</span></button>
+      <button class="nav-item" data-scope="calendar">▦ <span>Calendar</span></button>
       <div class="side-head"><span class="side-label">MY LISTS</span><button class="icon-btn" id="addListBtn" title="Add list">＋</button></div>
       <div id="listNav"></div>
       <div class="sidebar-bottom">
@@ -58,7 +59,14 @@
         <form id="taskForm">
           <input id="taskTitle" required maxlength="200" placeholder="What do you need to get done?">
           <select id="taskListSelect" aria-label="List"></select>
-          <input id="taskDue" type="datetime-local" aria-label="Due date">
+          <div class="due-field">
+            <input id="taskDue" type="hidden">
+            <button type="button" class="due-trigger" id="taskDueBtn" aria-label="Due date">
+              <span class="due-icon">◷</span>
+              <span id="taskDueLabel">Due date</span>
+            </button>
+            <button type="button" class="due-clear hidden" id="taskDueClear" title="Clear due date">×</button>
+          </div>
           <select id="taskPriority" aria-label="Priority">
             <option value="medium">Medium</option>
             <option value="low">Low</option>
@@ -75,6 +83,77 @@
         <select id="priorityFilter"><option value="all">All priorities</option><option value="urgent">Urgent</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>
       </section>
 
+      <section id="calendarSection" class="calendar-section hidden">
+        <div class="cal-header">
+          <div class="cal-nav">
+            <button type="button" class="icon-btn" id="calPrev" title="Previous">‹</button>
+            <button type="button" class="secondary cal-today-btn" id="calToday">Today</button>
+            <button type="button" class="icon-btn" id="calNext" title="Next">›</button>
+            <h2 id="calRangeTitle">Calendar</h2>
+          </div>
+          <div class="cal-controls">
+            <div class="segmented" role="group" aria-label="Calendar view">
+              <button type="button" class="seg-btn active" id="calViewMonth">Month</button>
+              <button type="button" class="seg-btn" id="calViewWeek">Week</button>
+            </div>
+            <button type="button" class="secondary" id="calCustomizeBtn">⚙ Customize</button>
+          </div>
+        </div>
+
+        <div id="calCustomizePanel" class="cal-customize hidden">
+          <div class="cal-cust-item">
+            <label for="calWeekStartSelect">Week starts on</label>
+            <select id="calWeekStartSelect">
+              <option value="sunday">Sunday</option>
+              <option value="monday">Monday</option>
+            </select>
+          </div>
+          <div class="cal-cust-item">
+            <label for="calTimeFormatSelect">Time format</label>
+            <select id="calTimeFormatSelect">
+              <option value="12h">12-hour (AM/PM)</option>
+              <option value="24h">24-hour</option>
+            </select>
+          </div>
+          <div class="cal-cust-item">
+            <label for="calDefaultViewSelect">Default view</label>
+            <select id="calDefaultViewSelect">
+              <option value="month">Month</option>
+              <option value="week">Week</option>
+            </select>
+          </div>
+          <div class="cal-cust-item cal-cust-check">
+            <label><input type="checkbox" id="calShowCompleted" checked> Show completed tasks</label>
+          </div>
+          <div class="cal-cust-item">
+            <label>Calendar accent</label>
+            <div class="accent-row" id="calAccentSwatches">
+              <button type="button" class="swatch" data-accent="#8665f6" style="--sw:#8665f6" title="Violet"></button>
+              <button type="button" class="swatch" data-accent="#5dcbcf" style="--sw:#5dcbcf" title="Cyan"></button>
+              <button type="button" class="swatch" data-accent="#62cdb1" style="--sw:#62cdb1" title="Mint"></button>
+              <button type="button" class="swatch" data-accent="#ffae63" style="--sw:#ffae63" title="Amber"></button>
+              <button type="button" class="swatch" data-accent="#ff6c83" style="--sw:#ff6c83" title="Rose"></button>
+              <input type="color" id="calAccentColor" value="#8665f6" title="Custom color">
+            </div>
+          </div>
+        </div>
+
+        <div id="calMonthGrid" class="cal-month-wrap"></div>
+        <div id="calWeekGrid" class="cal-week-wrap hidden"></div>
+
+        <div id="calDayDetail" class="cal-day-detail hidden">
+          <div class="cal-day-detail-head">
+            <div>
+              <span class="summary-label">SELECTED DAY</span>
+              <h3 id="calSelectedDayTitle"></h3>
+            </div>
+            <button type="button" class="primary cal-add-day-btn" id="calAddForDayBtn">＋ Schedule for this day</button>
+          </div>
+          <div id="calDayTaskList" class="task-list"></div>
+          <p id="calDayEmpty" class="muted cal-day-empty hidden">No tasks scheduled for this day.</p>
+        </div>
+      </section>
+
       <section id="taskList" class="task-list"></section>
       <div id="emptyState" class="empty"><div class="empty-symbol">✦</div><h3>Nothing on your plate.</h3><p>Add a task or change your filters to see your work.</p></div>
     </main>
@@ -88,6 +167,18 @@
       <div class="setting-row">
         <div><strong>Appearance</strong><p class="muted">Choose your preferred theme</p></div>
         <select id="settingsTheme"><option value="dark">Dark</option><option value="light">Light</option></select>
+      </div>
+      <div class="setting-row">
+        <div><strong>Week starts on</strong><p class="muted">Used in Calendar view and date pickers</p></div>
+        <select id="settingsWeekStart"><option value="sunday">Sunday</option><option value="monday">Monday</option></select>
+      </div>
+      <div class="setting-row">
+        <div><strong>Time format</strong><p class="muted">12-hour or 24-hour clock everywhere</p></div>
+        <select id="settingsTimeFormat"><option value="12h">12-hour</option><option value="24h">24-hour</option></select>
+      </div>
+      <div class="setting-row">
+        <div><strong>Default calendar view</strong><p class="muted">Choose Month or Week view</p></div>
+        <select id="settingsDefaultView"><option value="month">Month</option><option value="week">Week</option></select>
       </div>
       <div class="setting-row">
         <div><strong>Password</strong><p class="muted">Request a password reset link/token</p></div>
@@ -158,7 +249,17 @@
       <p class="muted">Update your task details.</p>
       <form id="editTaskForm">
         <div class="field"><label>Task title</label><input id="editTaskTitle" required maxlength="200"></div>
-        <div class="field"><label>Due date and time</label><input id="editTaskDue" type="datetime-local"></div>
+        <div class="field">
+          <label>Due date and time</label>
+          <div class="due-field">
+            <input id="editTaskDue" type="hidden">
+            <button type="button" class="due-trigger" id="editTaskDueBtn" aria-label="Edit due date">
+              <span class="due-icon">◷</span>
+              <span id="editTaskDueLabel">No due date</span>
+            </button>
+            <button type="button" class="due-clear hidden" id="editTaskDueClear" title="Clear due date">×</button>
+          </div>
+        </div>
         <div class="field">
           <label>Priority</label>
           <select id="editTaskPriority">
@@ -174,6 +275,38 @@
           <button type="submit" class="primary">Save changes</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <div id="duePickerPopover" class="due-popover hidden" role="dialog" aria-label="Date and time picker">
+    <div class="dp-presets">
+      <button type="button" class="dp-preset" data-preset="today">Today</button>
+      <button type="button" class="dp-preset" data-preset="tomorrow">Tomorrow</button>
+      <button type="button" class="dp-preset" data-preset="nextweek">Next week</button>
+      <button type="button" class="dp-preset" data-preset="clear">Clear</button>
+    </div>
+    <div class="dp-cal-head">
+      <button type="button" class="icon-btn" id="dpPrevMonth" title="Previous month">‹</button>
+      <strong id="dpMonthLabel">Month Year</strong>
+      <button type="button" class="icon-btn" id="dpNextMonth" title="Next month">›</button>
+    </div>
+    <div class="dp-weekdays" id="dpWeekdays"></div>
+    <div class="dp-days" id="dpDays"></div>
+    <div class="dp-time">
+      <div class="dp-time-inputs">
+        <select id="dpHour" aria-label="Hour"></select>
+        <span>:</span>
+        <select id="dpMinute" aria-label="Minute"></select>
+        <div class="segmented dp-ampm" id="dpAmPmWrap">
+          <button type="button" class="seg-btn active" id="dpAmBtn">AM</button>
+          <button type="button" class="seg-btn" id="dpPmBtn">PM</button>
+        </div>
+      </div>
+      <div class="dp-quick-times" id="dpQuickTimes"></div>
+    </div>
+    <div class="dp-footer">
+      <button type="button" class="secondary" id="dpCancelBtn">Cancel</button>
+      <button type="button" class="primary" id="dpApplyBtn">Apply</button>
     </div>
   </div>
 
