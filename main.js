@@ -1,11 +1,27 @@
 const { app, BrowserWindow, dialog } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const http = require('http');
-require('dotenv').config({ path: path.join(__dirname, '.env') });
+const dotenv = require('dotenv');
 const mongoose = require('mongoose');
 
 let server;
 let mainWindow;
+
+function loadEnv() {
+  const candidates = [
+    path.join(app.getPath('userData'), '.env'),
+    path.join(path.dirname(process.execPath), '.env'),
+    ...(process.resourcesPath ? [path.join(process.resourcesPath, '.env')] : []),
+    path.join(__dirname, '.env'),
+    path.join(process.cwd(), '.env')
+  ];
+  for (const envPath of candidates) {
+    if (fs.existsSync(envPath)) {
+      dotenv.config({ path: envPath });
+    }
+  }
+}
 
 function waitForServer(port, attempts = 40) {
   return new Promise((resolve, reject) => {
@@ -25,13 +41,16 @@ function waitForServer(port, attempts = 40) {
 }
 
 async function createWindow() {
+  loadEnv();
   const dataDir = path.join(app.getPath('userData'), 'data');
   process.env.TODO_DATA_DIR = dataDir;
   process.env.DAYLIST_DESKTOP = '1';
 
   const { app: expressApp } = require('./server');
   if (!process.env.MONGODB_URI) {
-    throw new Error('Missing MONGODB_URI. Create a .env file in the project folder.');
+    throw new Error(
+      `Missing MONGODB_URI. Create a .env file in:\n${app.getPath('userData')}\nor next to Daylist.exe.`
+    );
   }
   await mongoose.connect(process.env.MONGODB_URI);
   server = http.createServer(expressApp);
