@@ -964,10 +964,13 @@ $('#taskDueClear').onclick = () => setDueFieldValue('taskDue', 'taskDueLabel', '
 $('#editTaskDueBtn').onclick = () => openDuePicker(EDIT_DUE_TARGET, $('#editTaskDueBtn'));
 $('#editTaskDueClear').onclick = () => setDueFieldValue('editTaskDue', 'editTaskDueLabel', 'editTaskDueClear', 'No due date', '');
 
+$('#duePickerPopover').addEventListener('click', e => e.stopPropagation());
+
 document.addEventListener('click', e => {
   const pop = $('#duePickerPopover');
   if (pop.classList.contains('hidden')) return;
-  if (pop.contains(e.target) || e.target.closest('.due-trigger')) return;
+  const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+  if (path.includes(pop) || pop.contains(e.target) || e.target.closest('.due-trigger')) return;
   closeDuePicker();
 });
 
