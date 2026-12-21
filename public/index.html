@@ -324,6 +324,36 @@
     </div>
   </div>
 
+  <div id="deleteListModal" class="modal hidden">
+    <div class="modal-card modal-card-sm">
+      <button class="close" data-close="deleteListModal">×</button>
+      <div class="confirm-head">
+        <div class="confirm-badge" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+            <path d="M10 11v6"></path>
+            <path d="M14 11v6"></path>
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+          </svg>
+        </div>
+        <div>
+          <h2>Delete list?</h2>
+          <p class="muted">Remove this list from your sidebar.</p>
+        </div>
+      </div>
+      <div class="task-preview">
+        <div id="deleteListPreviewName" class="task-preview-title"></div>
+        <div id="deleteListPreviewMeta" class="task-meta"></div>
+      </div>
+      <p id="deleteListMessage" class="message"></p>
+      <div class="modal-actions">
+        <button type="button" class="secondary" data-close="deleteListModal">Cancel</button>
+        <button type="button" class="danger-solid" id="confirmDeleteListBtn">Delete list</button>
+      </div>
+    </div>
+  </div>
+
   <div id="deleteTaskModal" class="modal hidden">
     <div class="modal-card modal-card-sm">
       <button class="close" data-close="deleteTaskModal">×</button>

@@ -8,6 +8,7 @@ let authMode = 'login';
 let notified = new Set();
 let editingTaskId = null;
 let deletingTask = null;
+let deletingList = null;
 let toastTimer = null;
 
 const DEFAULT_CALENDAR_SETTINGS = {
@@ -300,7 +301,15 @@ async function refresh() {
 
 function renderLists() {
   const nav = $('#listNav');
-  nav.innerHTML = lists.map(l => `<button class="nav-item ${scope === l._id ? 'active' : ''}" data-list="${l._id}">▤ <span>${esc(l.name)}</span></button>`).join('');
+  const prevSelected = $('#taskListSelect').value;
+  nav.innerHTML = lists.map(l => {
+    const count = tasks.filter(t => t.listId === l._id).length;
+    const active = scope === l._id;
+    return `<div class="list-nav-row ${active ? 'active' : ''}">
+      <button type="button" class="nav-item ${active ? 'active' : ''}" data-list="${l._id}">▤ <span>${esc(l.name)}</span><span class="nav-count">${count}</span></button>
+      <button type="button" class="list-delete-btn" data-delete-list="${l._id}" title="Delete list" aria-label="Delete ${esc(l.name)}">×</button>
+    </div>`;
+  }).join('');
   nav.querySelectorAll('[data-list]').forEach(b => b.onclick = () => {
     scope = b.dataset.list;
     $('#pageTitle').textContent = lists.find(l => l._id === scope)?.name || 'Tasks';
@@ -308,8 +317,62 @@ function renderLists() {
     renderLists();
     renderScopeView();
   });
-  $('#taskListSelect').innerHTML = lists.map(l => `<option value="${l._id}">${esc(l.name)}</option>`).join('');
+  nav.querySelectorAll('[data-delete-list]').forEach(b => b.onclick = e => {
+    e.stopPropagation();
+    const listObj = lists.find(l => l._id === b.dataset.deleteList);
+    if (listObj) openDeleteListModal(listObj);
+  });
+  const select = $('#taskListSelect');
+  select.innerHTML = lists.map(l => `<option value="${l._id}">${esc(l.name)}</option>`).join('');
+  if (lists.some(l => l._id === scope)) {
+    select.value = scope;
+  } else if (lists.some(l => l._id === prevSelected)) {
+    select.value = prevSelected;
+  } else if (lists.length) {
+    select.value = lists[0]._id;
+  }
 }
+
+function openDeleteListModal(listObj) {
+  deletingList = { ...listObj };
+  const count = tasks.filter(t => t.listId === listObj._id).length;
+  $('#deleteListPreviewName').textContent = listObj.name;
+  $('#deleteListPreviewMeta').innerHTML = `<span class="pill">${count} ${count === 1 ? 'task' : 'tasks'}</span>`;
+  if (count > 0) {
+    $('#deleteListMessage').textContent = `Move or delete the ${count} ${count === 1 ? 'task' : 'tasks'} in this list before deleting it.`;
+    $('#confirmDeleteListBtn').disabled = true;
+  } else {
+    $('#deleteListMessage').textContent = '';
+    $('#confirmDeleteListBtn').disabled = false;
+  }
+  $('#deleteListModal').classList.remove('hidden');
+  if (count === 0) $('#confirmDeleteListBtn').focus();
+}
+
+$('#confirmDeleteListBtn').onclick = async () => {
+  if (!deletingList) return;
+  const snapshot = { ...deletingList };
+  const btn = $('#confirmDeleteListBtn');
+  btn.disabled = true;
+  $('#deleteListMessage').textContent = '';
+  try {
+    await api('/lists/' + snapshot._id, { method: 'DELETE' });
+    lists = lists.filter(l => l._id !== snapshot._id);
+    deletingList = null;
+    if (scope === snapshot._id) {
+      scope = 'all';
+      $('#pageTitle').textContent = 'All tasks';
+      document.querySelectorAll('[data-scope]').forEach(x => x.classList.toggle('active', x.dataset.scope === 'all'));
+    }
+    $('#deleteListModal').classList.add('hidden');
+    renderLists();
+    renderScopeView();
+    toast(`Deleted list "${snapshot.name}"`, { type: 'danger', icon: '🗑' });
+  } catch (err) {
+    $('#deleteListMessage').textContent = err.message;
+    btn.disabled = false;
+  }
+};
 
 function filteredTasksBase() {
   let arr = [...tasks];
@@ -459,6 +522,10 @@ function renderTasks() {
   if (scope !== 'calendar') {
     $('#emptyState').classList.toggle('hidden', arr.length > 0);
   }
+  lists.forEach(l => {
+    const countEl = document.querySelector(`[data-list="${l._id}"] .nav-count`);
+    if (countEl) countEl.textContent = tasks.filter(t => t.listId === l._id).length;
+  });
   const open = tasks.filter(t => !t.completed).length;
   const done = tasks.length - open;
   const over = tasks.filter(t => !t.completed && t.dueAt && new Date(t.dueAt) < new Date()).length;
@@ -1096,6 +1163,7 @@ document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => {
   $('#' + b.dataset.close).classList.add('hidden');
   if (b.dataset.close === 'editTaskModal') closeDuePicker();
   if (b.dataset.close === 'deleteTaskModal') deletingTask = null;
+  if (b.dataset.close === 'deleteListModal') deletingList = null;
 });
 
 document.querySelectorAll('.modal').forEach(modal => {
@@ -1104,6 +1172,7 @@ document.querySelectorAll('.modal').forEach(modal => {
     modal.classList.add('hidden');
     if (modal.id === 'editTaskModal') closeDuePicker();
     if (modal.id === 'deleteTaskModal') deletingTask = null;
+    if (modal.id === 'deleteListModal') deletingList = null;
   });
 });
 
@@ -1117,6 +1186,7 @@ document.addEventListener('keydown', e => {
   if (openModal) {
     openModal.classList.add('hidden');
     if (openModal.id === 'deleteTaskModal') deletingTask = null;
+    if (openModal.id === 'deleteListModal') deletingList = null;
   }
 });
 
