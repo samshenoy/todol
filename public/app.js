@@ -329,11 +329,36 @@ function visibleTasks() {
   return arr;
 }
 
+function buildGoogleCalendarUrl(t) {
+  const start = new Date(t.dueAt);
+  const end = new Date(start.getTime() + 30 * 60 * 1000);
+  const fmt = d => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const lname = lists.find(l => l._id === t.listId)?.name || 'Tasks';
+  const details = [`List: ${lname}`, `Priority: ${t.priority || 'medium'}`, t.notes || ''].filter(Boolean).join('\n');
+  const params = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: t.title || 'Daylist task',
+    dates: `${fmt(start)}/${fmt(end)}`,
+    details
+  });
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
+function openInGoogleCalendar(t) {
+  if (!t || !t.dueAt) {
+    toast('Set a due date first to add this task to Google Calendar.', 'danger');
+    return;
+  }
+  window.open(buildGoogleCalendarUrl(t), '_blank', 'noopener,noreferrer');
+  toast('Opened Google Calendar event draft', 'success');
+}
+
 function buildTaskCardHtml(t) {
   const due = t.dueAt ? new Date(t.dueAt) : null;
   const late = due && !t.completed && due < new Date();
   const lname = lists.find(l => l._id === t.listId)?.name || 'List';
-  return `<article class="task-card ${t.completed ? 'done' : ''}" data-id="${t._id}"><input class="check" type="checkbox" ${t.completed ? 'checked' : ''} aria-label="Complete task"><div class="task-info"><div class="task-title">${esc(t.title)}</div><div class="task-meta"><span class="pill">${esc(lname)}</span><span class="pill priority-${t.priority}">${t.priority}</span><span class="${late ? 'overdue' : ''}">${due ? '◷ ' + (late ? 'Overdue · ' : '') + dateText(t.dueAt) : 'No due date'}</span></div></div><button class="delete-task edit" title="Edit task">✎</button><button class="delete-task remove" title="Delete task">×</button></article>`;
+  const gcalBtn = due ? `<button class="delete-task gcal" title="Add to Google Calendar" aria-label="Add to Google Calendar">📅</button>` : '';
+  return `<article class="task-card ${t.completed ? 'done' : ''}" data-id="${t._id}"><input class="check" type="checkbox" ${t.completed ? 'checked' : ''} aria-label="Complete task"><div class="task-info"><div class="task-title">${esc(t.title)}</div><div class="task-meta"><span class="pill">${esc(lname)}</span><span class="pill priority-${t.priority}">${t.priority}</span><span class="${late ? 'overdue' : ''}">${due ? '◷ ' + (late ? 'Overdue · ' : '') + dateText(t.dueAt) : 'No due date'}</span></div></div>${gcalBtn}<button class="delete-task edit" title="Edit task">✎</button><button class="delete-task remove" title="Delete task">×</button></article>`;
 }
 
 function wireTaskCardEvents(container) {
@@ -349,6 +374,8 @@ function wireTaskCardEvents(container) {
         toast(err.message);
       }
     };
+    const gcalBtn = card.querySelector('.gcal');
+    if (gcalBtn) gcalBtn.onclick = () => openInGoogleCalendar(t);
     card.querySelector('.remove').onclick = () => openDeleteTaskModal(t);
     card.querySelector('.edit').onclick = () => openEditTaskModal(t);
   });
@@ -700,6 +727,65 @@ document.querySelectorAll('#calAccentSwatches .swatch').forEach(sw => {
 $('#settingsWeekStart').onchange = e => saveCalendarSettings({ weekStart: e.target.value });
 $('#settingsTimeFormat').onchange = e => saveCalendarSettings({ timeFormat: e.target.value });
 $('#settingsDefaultView').onchange = e => saveCalendarSettings({ defaultView: e.target.value }, true);
+
+$('#editTaskGcalBtn').onclick = () => {
+  const t = tasks.find(x => x._id === editingTaskId) || {};
+  openInGoogleCalendar({
+    ...t,
+    title: $('#editTaskTitle').value.trim() || t.title || 'Daylist task',
+    dueAt: $('#editTaskDue').value || null,
+    priority: $('#editTaskPriority').value || t.priority || 'medium'
+  });
+};
+
+$('#exportIcsBtn').onclick = async () => {
+  try {
+    const res = await fetch('/api/calendar/export.ics', {
+      headers: token ? { Authorization: 'Bearer ' + token } : {}
+    });
+    if (!res.ok) throw new Error('Could not export calendar file.');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'daylist-tasks.ics';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast('Downloaded daylist-tasks.ics', 'success');
+  } catch (err) {
+    toast(err.message, 'danger');
+  }
+};
+
+$('#copyFeedUrlBtn').onclick = async () => {
+  try {
+    const data = await api('/calendar/feed-url');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(data.feedUrl);
+      toast('Feed URL copied to clipboard', 'success');
+    } else {
+      toast(data.feedUrl, { duration: 6000 });
+    }
+  } catch (err) {
+    toast(err.message, 'danger');
+  }
+};
+
+$('#rotateFeedUrlBtn').onclick = async () => {
+  try {
+    const data = await api('/calendar/feed-url/rotate', { method: 'POST' });
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(data.feedUrl);
+      toast('Feed URL reset and copied', 'success');
+    } else {
+      toast('Feed URL reset', 'success');
+    }
+  } catch (err) {
+    toast(err.message, 'danger');
+  }
+};
 
 /* ---------------- Custom Date & Time Picker ---------------- */
 function openDuePicker(target, triggerEl) {

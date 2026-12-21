@@ -28,6 +28,7 @@ const userSchema = new mongoose.Schema({
   passwordHash: { type: String, required: true },
   theme: { type: String, enum: ['light', 'dark'], default: 'dark' },
   calendarSettings: { type: calendarSettingsSchema, default: () => ({}) },
+  calendarFeedToken: { type: String, index: true, sparse: true },
   resetTokenHash: String,
   resetTokenExpires: Date
 }, { timestamps: true });
@@ -356,6 +357,112 @@ app.delete('/api/tasks/:id', auth, asyncRoute(async (req, res) => {
   res.json({ message: 'Task deleted.' });
 }));
 
+function icsEscape(str) {
+  return String(str || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\r?\n/g, '\\n')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;');
+}
+
+function icsDate(dt) {
+  return new Date(dt).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+}
+
+function buildIcs(taskDocs, listNameMap, calName = 'Daylist Tasks') {
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Daylist//Task Reminders//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    `X-WR-CALNAME:${icsEscape(calName)}`
+  ];
+  const stamp = icsDate(new Date());
+  for (const t of taskDocs) {
+    if (!t.dueAt) continue;
+    const start = new Date(t.dueAt);
+    const end = new Date(start.getTime() + 30 * 60 * 1000);
+    const listName = listNameMap.get(String(t.listId)) || 'Tasks';
+    const descParts = [`List: ${listName}`, `Priority: ${t.priority || 'medium'}`];
+    if (t.notes) descParts.push(t.notes);
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:daylist-${t._id}@daylist.local`,
+      `DTSTAMP:${stamp}`,
+      `DTSTART:${icsDate(start)}`,
+      `DTEND:${icsDate(end)}`,
+      `SUMMARY:${icsEscape(t.title)}`,
+      `DESCRIPTION:${icsEscape(descParts.join('\n'))}`,
+      'STATUS:CONFIRMED',
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      `DESCRIPTION:${icsEscape('Upcoming: ' + t.title)}`,
+      'TRIGGER:-PT10M',
+      'END:VALARM',
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      `DESCRIPTION:${icsEscape('Due now: ' + t.title)}`,
+      'TRIGGER:PT0M',
+      'END:VALARM',
+      'END:VEVENT'
+    );
+  }
+  lines.push('END:VCALENDAR');
+  return lines.join('\r\n') + '\r\n';
+}
+
+function buildFeedUrl(req, feedToken) {
+  const base = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+  return `${base}/api/calendar.ics?token=${encodeURIComponent(feedToken)}`;
+}
+
+app.get('/api/calendar/feed-url', auth, asyncRoute(async (req, res) => {
+  const u = await User.findById(req.user.id);
+  if (!u) return res.status(404).json({ error: 'Account not found.' });
+  if (!u.calendarFeedToken) {
+    u.calendarFeedToken = crypto.randomBytes(24).toString('hex');
+    await u.save();
+  }
+  res.json({ token: u.calendarFeedToken, feedUrl: buildFeedUrl(req, u.calendarFeedToken) });
+}));
+
+app.post('/api/calendar/feed-url/rotate', auth, asyncRoute(async (req, res) => {
+  const u = await User.findById(req.user.id);
+  if (!u) return res.status(404).json({ error: 'Account not found.' });
+  u.calendarFeedToken = crypto.randomBytes(24).toString('hex');
+  await u.save();
+  res.json({ token: u.calendarFeedToken, feedUrl: buildFeedUrl(req, u.calendarFeedToken) });
+}));
+
+app.get('/api/calendar/export.ics', auth, asyncRoute(async (req, res) => {
+  const [userLists, userTasks] = await Promise.all([
+    List.find({ userId: req.user.id }).lean(),
+    Task.find({ userId: req.user.id, completed: false, dueAt: { $ne: null } }).sort({ dueAt: 1 }).lean()
+  ]);
+  const listNameMap = new Map(userLists.map(l => [String(l._id), l.name]));
+  const ics = buildIcs(userTasks, listNameMap);
+  res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="daylist-tasks.ics"');
+  res.send(ics);
+}));
+
+app.get('/api/calendar.ics', asyncRoute(async (req, res) => {
+  const feedToken = String(req.query.token || '').trim();
+  if (!feedToken) return res.status(401).json({ error: 'Missing calendar feed token.' });
+  const u = await User.findOne({ calendarFeedToken: feedToken }).select('_id name');
+  if (!u) return res.status(401).json({ error: 'Invalid calendar feed token.' });
+  const [userLists, userTasks] = await Promise.all([
+    List.find({ userId: u._id }).lean(),
+    Task.find({ userId: u._id, completed: false, dueAt: { $ne: null } }).sort({ dueAt: 1 }).lean()
+  ]);
+  const listNameMap = new Map(userLists.map(l => [String(l._id), l.name]));
+  const ics = buildIcs(userTasks, listNameMap, `${u.name}'s Daylist`);
+  res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.send(ics);
+}));
+
 app.get('/api/health', (req, res) => {
   res.json({ ok: true, database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected' });
 });
@@ -380,4 +487,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { app, User, List, Task, hasConfiguredSmtp };
+module.exports = { app, User, List, Task, hasConfiguredSmtp, buildIcs };

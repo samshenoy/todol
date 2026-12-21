@@ -180,6 +180,17 @@
         <div><strong>Default calendar view</strong><p class="muted">Choose Month or Week view</p></div>
         <select id="settingsDefaultView"><option value="month">Month</option><option value="week">Week</option></select>
       </div>
+      <div class="setting-row setting-row-stack">
+        <div>
+          <strong>Google Calendar & alarms</strong>
+          <p class="muted">Export tasks with 10-min & due-time alerts (<code>.ics</code>) or copy a subscribeable feed URL.</p>
+        </div>
+        <div class="gcal-actions">
+          <button type="button" class="secondary" id="exportIcsBtn">Download .ics</button>
+          <button type="button" class="secondary" id="copyFeedUrlBtn">Copy feed URL</button>
+          <button type="button" class="secondary" id="rotateFeedUrlBtn" title="Generate a new private feed URL">Reset link</button>
+        </div>
+      </div>
       <div class="setting-row">
         <div><strong>Password</strong><p class="muted">Request a password reset link/token</p></div>
         <button class="secondary" id="resetPasswordBtn">Reset password</button>
@@ -270,9 +281,12 @@
           </select>
         </div>
         <p id="editTaskMessage" class="message"></p>
-        <div class="modal-actions">
-          <button type="button" class="secondary" data-close="editTaskModal">Cancel</button>
-          <button type="submit" class="primary">Save changes</button>
+        <div class="modal-actions modal-actions-split">
+          <button type="button" class="secondary gcal-modal-btn" id="editTaskGcalBtn" title="Open in Google Calendar">📅 Add to Google</button>
+          <div class="modal-actions-right">
+            <button type="button" class="secondary" data-close="editTaskModal">Cancel</button>
+            <button type="submit" class="primary">Save changes</button>
+          </div>
         </div>
       </form>
     </div>
