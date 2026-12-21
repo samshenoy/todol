@@ -67,6 +67,28 @@ button { cursor: pointer; }
 .nav-item:hover, .nav-item.active { background: var(--panel2); color: var(--text); }
 .nav-item.active { box-shadow: inset 3px 0 var(--accent); }
 .nav-count { margin-left: auto; font-size: 11px; }
+.list-nav-row { position: relative; display: flex; align-items: center; }
+.list-nav-row .nav-item { padding-right: 34px; }
+.list-nav-row .nav-item span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-delete-btn {
+  position: absolute;
+  right: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 7px;
+  width: 24px;
+  height: 24px;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0;
+  opacity: 0;
+  transition: opacity .15s ease, color .15s ease, background .15s ease;
+}
+.list-nav-row:hover .list-delete-btn,
+.list-nav-row.active .list-delete-btn,
+.list-delete-btn:focus-visible { opacity: 1; }
+.list-delete-btn:hover { color: var(--danger); background: #ff6c831f; }
 .side-head { display: flex; align-items: center; justify-content: space-between; margin-top: 22px; }
 .icon-btn, .theme-btn, .close { border: 0; background: var(--panel2); color: var(--text); border-radius: 9px; padding: 8px 11px; }
 .sidebar-bottom { margin-top: auto; }
