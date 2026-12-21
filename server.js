@@ -152,13 +152,37 @@ app.post('/api/auth/forgot-password', asyncRoute(async (req, res) => {
       secure: process.env.SMTP_SECURE === 'true',
       auth: { user: process.env.SMTP_USER.trim(), pass: process.env.SMTP_PASS }
     });
-    const link = (process.env.APP_URL || 'http://localhost:3000') + '/reset?email=' + encodeURIComponent(user.email) + '&token=' + token;
+    const link = (process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '') + '/reset?email=' + encodeURIComponent(user.email) + '&token=' + token;
+    const safeName = String(user.name || 'there').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     try {
       await transport.sendMail({
         from: process.env.SMTP_FROM || process.env.SMTP_USER,
         to: user.email,
         subject: 'Reset your Daylist password',
-        text: `Use this link within 30 minutes to reset your password: ${link}`
+        text: [
+          `Hi ${user.name || 'there'},`,
+          '',
+          'We received a request to reset your Daylist password. This code expires in 30 minutes.',
+          '',
+          `Reset token (copy into the Daylist app):`,
+          token,
+          '',
+          `Or reset in your browser:`,
+          link,
+          '',
+          'If you did not request this, you can safely ignore this email.'
+        ].join('\n'),
+        html: `
+          <div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;background:#111024;color:#f3f1ff;border-radius:14px;">
+            <h2 style="margin:0 0 8px;color:#b19cff;">Reset your Daylist password</h2>
+            <p style="margin:0 0 16px;color:#c9c5e0;">Hi ${safeName}, we received a request to reset your password. This token expires in <strong>30 minutes</strong>.</p>
+            <p style="margin:0 0 6px;font-size:12px;letter-spacing:1px;color:#9b97b7;">RESET TOKEN (COPY INTO DAYLIST)</p>
+            <div style="padding:12px 14px;background:#1b1931;border:1px solid #302c4e;border-radius:10px;font-family:monospace;font-size:14px;word-break:break-all;color:#ffffff;">${token}</div>
+            <p style="margin:18px 0 12px;color:#c9c5e0;">Or open this link if you use Daylist in a browser:</p>
+            <a href="${link}" style="display:inline-block;padding:11px 18px;background:#8665f6;color:#ffffff;text-decoration:none;border-radius:9px;font-weight:bold;">Reset password</a>
+            <p style="margin:20px 0 0;font-size:12px;color:#9b97b7;">If you did not request this, you can safely ignore this email.</p>
+          </div>
+        `
       });
     } catch (err) {
       console.error('Failed to send password reset email:', err.message);
